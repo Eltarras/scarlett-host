@@ -1,0 +1,220 @@
+using ScarlettHost;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Xunit;
+
+namespace ScarlettHost.Tests
+{
+    public sealed class SunshineTests
+    {
+        /// <summary>Sunshine's API as far as it is used: pending pairings appear after a few polls; what is posted is noted.</summary>
+        private sealed class FakeSunshine : HttpMessageHandler
+        {
+            public int PollsBeforePending = 2;
+            public string Pending = """{"pairings":[{"id":"0123456789abcdef0123456789abcdef","name":"","address":"::ffff:192.168.1.40"}]}""";
+            public string Clients = """{"named_certs":[],"status":true}""";
+            public string Status = "true";
+            public readonly List<string> Posted = new();
+            private int _polls;
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            {
+                if (request.Headers.Authorization?.ToString() != "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("scarletthost:pw"))) return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+                var path = request.RequestUri!.AbsolutePath;
+                if (request.Method == HttpMethod.Get) return path switch
+                {
+                    "/api/pin" => Json(++_polls > PollsBeforePending ? Pending : """{"pairings":[]}"""),
+                    "/api/clients/list" => Json(Clients),
+                    _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+                };
+                Posted.Add(path + " " + await request.Content!.ReadAsStringAsync(ct));
+                return Json($$"""{"status":{{Status}}}""");
+            }
+
+            private static HttpResponseMessage Json(string text) => new(HttpStatusCode.OK) { Content = new StringContent(text, Encoding.UTF8, "application/json") };
+        }
+
+        private static readonly IPAddress Ally = IPAddress.Parse("192.168.1.40");
+
+        private static Task<bool> Pair(FakeSunshine sunshine, string pin = "0427") => new SunshineClient(sunshine, "scarletthost", "pw")
+            .PairAsync(Ally, pin, "ROG Ally (Scarlett 0f0f)", TimeSpan.FromMilliseconds(300), CancellationToken.None, TimeSpan.FromMilliseconds(1));
+
+        [Fact]
+        public async Task ThePinGoesToThePairingFromTheHandheld()
+        {
+            var sunshine = new FakeSunshine();
+            Assert.True(await Pair(sunshine));
+            var posted = Assert.Single(sunshine.Posted);
+            Assert.Contains("\"pairing_id\":\"0123456789abcdef0123456789abcdef\"", posted);
+            Assert.Contains("\"pin\":\"0427\"", posted);
+            Assert.Contains("\"name\":\"ROG Ally (Scarlett 0f0f)\"", posted);
+            Assert.True(await Pair(new FakeSunshine { Status = "\"true\"" }));
+            Assert.False(await Pair(new FakeSunshine { Status = "false" }));
+        }
+
+        [Theory]
+        [InlineData("""{"pairings":[]}""")]
+        [InlineData("""{"pairings":[{"id":"a","name":"","address":"192.168.1.66"}]}""")] // the only one waiting, but somebody else's
+        [InlineData("""{"pairings":[{"id":"a","address":"192.168.1.40"},{"id":"b","address":"192.168.1.40"}]}""")] // which is Moonlight's?
+        public async Task ThePinGoesToNobodyElse(string pending)
+        {
+            var sunshine = new FakeSunshine { Pending = pending };
+            Assert.False(await Pair(sunshine));
+            Assert.Empty(sunshine.Posted);
+        }
+
+        [Fact]
+        public async Task OnlyFourDigitsAreAPin()
+        {
+            var sunshine = new FakeSunshine();
+            Assert.False(await Pair(sunshine, "42"));
+            Assert.Empty(sunshine.Posted);
+        }
+
+        [Fact]
+        public async Task AForgottenHandheldsMoonlightsAreUnpairedAndNoOthers()
+        {
+            var sunshine = new FakeSunshine
+            {
+                Clients = """
+                    {"named_certs":[{"name":"ROG Ally (Scarlett aaaa)","uuid":"1"},{"name":"Living room TV","uuid":"2"},
+                                    {"name":"Old name (Scarlett aaaa)","uuid":"3"},{"name":"Go (Scarlett bbbb)","uuid":"4"}],"status":true}
+                    """,
+            };
+            Assert.True(await new SunshineClient(sunshine, "scarletthost", "pw").ForgetAsync("Scarlett aaaa", CancellationToken.None));
+            Assert.Equal(new[] { """/api/clients/unpair {"uuid":"1"}""", """/api/clients/unpair {"uuid":"3"}""" }, sunshine.Posted);
+        }
+
+        [Fact]
+        public async Task AWrongLoginIsNotSignedIn()
+        {
+            Assert.True(await new SunshineClient(new FakeSunshine(), "scarletthost", "pw").SignedInAsync(CancellationToken.None));
+            Assert.False(await new SunshineClient(new FakeSunshine(), "scarletthost", "nope").SignedInAsync(CancellationToken.None));
+        }
+
+        /// <summary>Another program on this PC that listens in Sunshine's place doesn't get the login.</summary>
+        [Fact]
+        public async Task TheLoginIsSentOnlyToTheSunshineThatWasSetUp()
+        {
+            using X509Certificate2 real = Certificate(), other = Certificate();
+            var heard = new List<string>();
+            string? seen = null;
+            await With(real, async url => Assert.True(await new SunshineClient(SunshineClient.Local(null, s => seen = s), "u", "secret", url).SignedInAsync(CancellationToken.None)));
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(real.RawData)), seen);
+            Assert.Contains(heard, h => h.Contains("Authorization: Basic"));
+            await With(real, async url => Assert.True(await new SunshineClient(SunshineClient.Local(seen), "u", "secret", url).SignedInAsync(CancellationToken.None)));
+            heard.Clear();
+            await With(other, async url => Assert.Null(await new SunshineClient(SunshineClient.Local(seen), "u", "secret", url).SignedInAsync(CancellationToken.None)));
+            Assert.Empty(heard);
+
+            async Task With(X509Certificate2 certificate, Func<string, Task> action)
+            {
+                var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                var serving = Task.Run(async () =>
+                {
+                    using var client = await listener.AcceptTcpClientAsync();
+                    try
+                    {
+                        using var tls = new SslStream(client.GetStream());
+                        await tls.AuthenticateAsServerAsync(certificate);
+                        var buffer = new byte[4096];
+                        int n = await tls.ReadAsync(buffer);
+                        if (n > 0) heard.Add(Encoding.ASCII.GetString(buffer, 0, n));
+                        await tls.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"));
+                    }
+                    catch (Exception ex) when (ex is IOException or System.Security.Authentication.AuthenticationException) { }
+                });
+                try { await action($"https://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}"); await serving.WaitAsync(TimeSpan.FromSeconds(10)); }
+                finally { listener.Stop(); }
+            }
+
+            static X509Certificate2 Certificate()
+            {
+                using var key = RSA.Create(2048);
+                using var made = new CertificateRequest("CN=Sunshine Gamestream Host", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+                    .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+                return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pfx), null);
+            }
+        }
+
+        [Theory]
+        [InlineData("192.168.1.40", true)]
+        [InlineData("::ffff:192.168.1.40", true)]
+        [InlineData("192.168.1.40:51234", true)]
+        [InlineData("192.168.1.41", false)]
+        [InlineData("[fe80::1]:5000", false)]
+        [InlineData("not an address", false)]
+        public void AddressesMatchHoweverSunshineWritesThem(string written, bool same) => Assert.Equal(same, SunshineClient.SameAddress(written, Ally));
+
+        // ── What runs as administrator ──────────────────────────────────
+
+        [Fact]
+        public void TheInstallerThatRunsIsTheCopyThatWasChecked()
+        {
+            var script = ElevatedScripts.InstallSunshine(@"C:\Users\O'Neil\AppData\Local\ScarlettHost\s.msi", SunshineRelease.Sha256(false), SunshineRelease.User, SunshineRelease.NewPassword());
+
+            int copy = script.IndexOf(@"Copy('C:\Users\O''Neil\AppData\Local\ScarlettHost\s.msi', $msi)", StringComparison.Ordinal), check = script.IndexOf("ComputeHash", StringComparison.Ordinal),
+                compare = script.IndexOf(SunshineRelease.Sha256(false).ToUpperInvariant(), StringComparison.Ordinal), run = script.IndexOf("msiexec.exe", StringComparison.Ordinal);
+            Assert.True(copy > 0 && copy < check && check < compare && compare < run);
+            Assert.Equal(1, script.Split("O''Neil").Length - 1); // the player's own file is only ever copied from
+            Assert.Contains("GetFolderPath('ProgramFiles')", script);
+            Assert.Contains("remoteip=localsubnet", script);
+            Assert.Equal(2, script.Count(c => c == '"')); // the one pair around it
+        }
+
+        [Fact]
+        public void NothingButAPathAndALoginGetsIntoAScript()
+        {
+            Assert.Throws<ArgumentException>(() => ElevatedScripts.InstallSunshine("a.msi", SunshineRelease.Sha256(false), "user", "p'; calc; '"));
+            Assert.Throws<ArgumentException>(() => ElevatedScripts.InstallSunshine("a.msi", "nothash", "user", "pw"));
+            Assert.Throws<ArgumentException>(() => ElevatedScripts.InstallSunshine("a\".msi", SunshineRelease.Sha256(false), "user", "pw"));
+            Assert.Equal("'a\u2019\u2019; calc'", ElevatedScripts.Quote("a\u2019; calc")); // PowerShell takes these for quotes as well
+        }
+
+        [Fact]
+        public void TheFirewallLetsInTheLocalNetworkOnly()
+        {
+            var script = ElevatedScripts.AllowOnNetwork(47631, @"C:\Tools\ScarlettHost.exe");
+            Assert.Contains("protocol=TCP localport=47631 profile=private remoteip=localsubnet", script);
+            Assert.Contains("protocol=UDP localport=47630 profile=private remoteip=localsubnet", script);
+            Assert.DoesNotContain("add rule", ElevatedScripts.RemoveFromFirewall(@"C:\Tools\ScarlettHost.exe"));
+        }
+
+        [Fact]
+        public void PasswordsAreLongAndPlain()
+        {
+            var password = SunshineRelease.NewPassword();
+            Assert.True(password.Length == 28 && password.All(char.IsAsciiLetterOrDigit));
+            Assert.NotEqual(password, SunshineRelease.NewPassword());
+        }
+
+        [Fact]
+        public void TheHostKeepsSunshinesLoginProtected()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "sh-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                HostState Load() => HostState.Load(Path.Combine(dir, "host.json"), t => "p:" + t, t => t[2..]);
+                var state = Load();
+                Assert.Null(state.SunshineLogin());
+                state.SetSunshineLogin("scarletthost", "pw", "AB12");
+                Assert.Equal(("scarletthost", "pw"), Load().SunshineLogin());
+                Assert.Equal("AB12", Load().Config.SunshineCertificate);
+                Assert.DoesNotContain("\"pw\"", File.ReadAllText(Path.Combine(dir, "host.json")));
+            }
+            finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+        }
+    }
+}

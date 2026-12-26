@@ -1,0 +1,38 @@
+# Makes a draft release when a v* tag is pushed, and at no other time: the tests and both builds of build.yml, then the two
+# programs and their SHA-256 in a draft for somebody to look at and publish. The tag has to be the version in
+# src/ScarlettHost/ScarlettHost.csproj. The draft's programs aren't signed: before publishing it, replace them with ones
+# signed with Scarlett's certificate, and SHA256SUMS.txt with theirs.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the program's version
+        run: grep -qF "<Version>${GITHUB_REF_NAME#v}</Version>" src/ScarlettHost/ScarlettHost.csproj
+      - uses: actions/download-artifact@v4
+        with:
+          path: programs
+          merge-multiple: true
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd programs
+          sha256sum ScarlettHost-*.exe > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes \
+            --title "Scarlett Host ${GITHUB_REF_NAME#v}" ScarlettHost-x64.exe ScarlettHost-arm64.exe SHA256SUMS.txt

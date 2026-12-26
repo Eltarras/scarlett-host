@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ScarlettHost.Core/ScarlettHost.Core.csproj" />
+    <Project Path="src/ScarlettHost/ScarlettHost.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ScarlettHost.Tests/ScarlettHost.Tests.csproj" />
+  </Folder>
+</Solution>

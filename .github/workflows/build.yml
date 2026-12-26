@@ -1,0 +1,44 @@
+# Tests the core on Linux and Windows, and builds the tray app as one self-contained file for x64 and ARM64: each is a
+# download of the run (Actions → the run → Artifacts). They are not signed and not a release.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - run: dotnet test tests/ScarlettHost.Tests/ScarlettHost.Tests.csproj --configuration Release
+
+  build:
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - run: dotnet publish src/ScarlettHost/ScarlettHost.csproj --configuration Release --runtime win-${{ matrix.arch }} --output publish
+      - run: Rename-Item publish\ScarlettHost.exe ScarlettHost-${{ matrix.arch }}.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScarlettHost-${{ matrix.arch }}
+          path: publish/ScarlettHost-${{ matrix.arch }}.exe
+          if-no-files-found: error
