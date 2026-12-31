@@ -30,7 +30,8 @@ jobs:
         with:
           dotnet-version: 9.0.x
       - run: dotnet publish src/ScarlettHost/ScarlettHost.csproj --configuration Release --runtime ${{ matrix.runtime }} --output publish
-      - run: dotnet build tests/SetupTest/SetupTest.csproj --configuration Release --output setup-test
+      # x64 on ARM too, where Windows runs it as well: the client that plugs a controller into the driver has no ARM version.
+      - run: dotnet publish tests/SetupTest/SetupTest.csproj --configuration Release --runtime win-x64 --self-contained --output setup-test
       # The machine has it off or on as GitHub likes; a player's PC has it on.
       - run: Set-NetFirewallProfile -All -Enabled True
       - run: setup-test\SetupTest.exe publish\ScarlettHost.exe

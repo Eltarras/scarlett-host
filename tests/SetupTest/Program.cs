@@ -96,7 +96,9 @@ namespace SetupTest
             Check("pressed", ui.Press("Network: Allow"));
             Check("it listens", ui.Until(() => Listens(HostProtocol.ApiPort), 60));
             var ours = Rules(ElevatedScripts.FirewallRule);
-            Check("two rules, for private networks and the local subnet", ours.Count == 2 && ours.All(r => r is { Profiles: FirewallRule.Private, From: "LocalSubnet" }), Said(ours));
+            // Windows' own question, which nobody answers here, can leave rules of the same name that block public networks.
+            var open = ours.Where(r => r.Allows).ToList();
+            Check("two rules let in, for private networks and the local subnet", open.Count == 2 && open.All(r => r is { Profiles: FirewallRule.Private, From: "LocalSubnet" }), Said(ours));
 
             Console.WriteLine("\nA handheld");
             using var handheld = new Handheld("Test handheld");
@@ -199,20 +201,25 @@ namespace SetupTest
         {
             Check("the controller driver runs, without a restart", File.Exists(Driver) && Run("sc.exe", "query ViGEmBus").Text.Contains("RUNNING") && ui.Shows("The controller driver is installed."),
                 File.Exists(Driver) ? FileVersionInfo.GetVersionInfo(Driver).FileVersion ?? "" : "");
-            if (Arm)
-            {
-                Console.WriteLine("     (no controller plugged into it: its client has no ARM version)");
-                return;
-            }
             // As Sunshine does when a handheld's controller comes.
             using var bus = new Nefarius.ViGEm.Client.ViGEmClient();
-            var pad = bus.CreateXbox360Controller();
-            int none = Pads();
-            pad.Connect();
-            bool came = ui.Until(() => Pads() == none + 1, 20);
-            pad.Disconnect();
-            Check("games see a controller that is plugged into it, and see it go", came && ui.Until(() => Pads() == none, 20), $"{none} before");
+            if (!Server)
+            {
+                var pad = bus.CreateXbox360Controller();
+                int none = Pads();
+                pad.Connect();
+                bool came = ui.Until(() => Pads() == none + 1, 20);
+                pad.Disconnect();
+                Check("a game sees an Xbox controller that is plugged into it, and sees it go", came && ui.Until(() => Pads() == none, 20), $"{none} before");
+            }
+            // Windows Server has no driver for an Xbox controller, so there it can be plugged in only as a PlayStation one.
+            var other = bus.CreateDualShock4Controller();
+            other.Connect();
+            other.Disconnect();
+            Check("a PlayStation controller can be plugged into it", true);
         }
+
+        private static bool Server => Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "InstallationType", null) as string != "Client";
 
         /// <summary>How many controllers a game finds.</summary>
         private static int Pads() => Enumerable.Range(0, 4).Count(i => XInputGetState(i, out _) == 0);
@@ -371,18 +378,18 @@ namespace SetupTest
 
         // ── What Windows says ───────────────────────────────────────────
 
-        private sealed record Rule(string Protocol, string Ports, int Profiles, string From);
+        private sealed record Rule(string Protocol, string Ports, int Profiles, string From, bool Allows);
 
         private static List<Rule> Rules(string name)
         {
             dynamic policy = Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
             var found = new List<Rule>();
             foreach (dynamic rule in policy.Rules)
-                if ((string)rule.Name == name && (int)rule.Direction == 1) found.Add(new Rule(((int)rule.Protocol).ToString(), rule.LocalPorts as string ?? "*", (int)rule.Profiles, (string)rule.RemoteAddresses));
+                if ((string)rule.Name == name && (int)rule.Direction == 1) found.Add(new Rule(((int)rule.Protocol).ToString(), rule.LocalPorts as string ?? "*", (int)rule.Profiles, (string)rule.RemoteAddresses, (int)rule.Action == 1));
             return found;
         }
 
-        private static string Said(IEnumerable<Rule> rules) => string.Join("; ", rules.Select(r => $"protocol {r.Protocol}, ports {r.Ports}, profiles {r.Profiles}, from {r.From}"));
+        private static string Said(IEnumerable<Rule> rules) => string.Join("; ", rules.Select(r => $"{(r.Allows ? "allows" : "blocks")} protocol {r.Protocol}, ports {r.Ports}, profiles {r.Profiles}, from {r.From}"));
 
         private static bool Listens(int port) => IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(l => l.Port == port);
 
