@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -25,27 +26,34 @@ namespace ScarlettHost
         private static readonly TimeSpan GamesFresh = TimeSpan.FromSeconds(30);
         private readonly HostState _state;
         private readonly Action<string> _log;
+        private readonly SunshineForgets _forgets;
         private readonly object _gate = new();
         private IReadOnlyList<HostGame> _games = Array.Empty<HostGame>();
         private DateTime _gamesAt = DateTime.MinValue;
-        private bool _throughScarlett;
+        /// <summary>The package of the Scarlett that starts the games, or null: Steam does.</summary>
+        private string? _scarlett;
 
         public WindowsPc(HostState state, Action<string> log)
         {
             _state = state;
             _log = log;
+            _forgets = new SunshineForgets(state, Sunshine, log);
         }
+
+        private static readonly string Version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "";
+
+        public HostAnnouncement Who() => new() { Id = _state.Config.HostId, Name = _state.Name, Port = _state.Config.Port, Version = Version };
 
         public HostAnnouncement Announce() => new()
         {
             Id = _state.Config.HostId,
             Name = _state.Name,
             Port = _state.Config.Port,
-            Version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "",
+            Version = Version,
             Macs = HostNetwork.Macs(),
             Scarlett = ScarlettFolder() != null,
             Engine = SunshinePath() != null ? HostProtocol.Sunshine : null,
-            EngineReady = SunshinePath() != null && _state.SunshineLogin() != null && SunshineRuns(),
+            EngineReady = SunshinePath() != null && _state.SunshineReady && SunshineState().Answers,
             ControllerReady = ControllerReady,
         };
 
@@ -75,7 +83,18 @@ namespace ScarlettHost
             using var sunshine = Sunshine();
             if (sunshine == null) return null;
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(75));
-            try { return await sunshine.PairAsync(from, pin, client.EngineName(), TimeSpan.FromSeconds(20), cts.Token); }
+            try
+            {
+                var how = await sunshine.PairAsync(from, pin, client.EngineName(), TimeSpan.FromSeconds(20), cts.Token);
+                if (how != EnginePairing.Paired)
+                    _log("Sunshine pairing: " + how switch
+                    {
+                        EnginePairing.NobodyAsked => "the handheld's Moonlight didn't reach Sunshine (its ports are 47984, 47989 and 48010 TCP, 47998-48000 UDP)",
+                        EnginePairing.Several => "several Moonlights asked from the same address at once",
+                        _ => "Sunshine and Moonlight didn't finish",
+                    });
+                return how == EnginePairing.Paired;
+            }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
             {
                 _log($"Sunshine pairing: {ex.GetType().Name}");
@@ -83,26 +102,18 @@ namespace ScarlettHost
             }
         }
 
-        /// <summary>
-        /// Has Sunshine forget the Moonlights of handhelds that were forgotten here: until then they could still stream. What
-        /// can't be done now (Sunshine isn't running) stays noted and is tried again.
-        /// </summary>
-        public async Task ForgetInSunshineAsync()
+        /// <summary>Sunshine answers, but not to the login kept here (or with another certificate).</summary>
+        public async Task<bool> SunshineRefusesAsync()
         {
-            foreach (var tag in _state.EngineForgets)
-            {
-                using var sunshine = Sunshine();
-                if (sunshine == null) return;
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                try
-                {
-                    if (!await sunshine.ForgetAsync(tag, cts.Token)) return;
-                    _state.EngineForgot(tag);
-                    _log("Sunshine forgot a handheld's Moonlight");
-                }
-                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException) { return; }
-            }
+            using var sunshine = Sunshine();
+            if (sunshine == null || !SunshineState().Answers) return false;
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try { return await sunshine.SignedInAsync(cts.Token) != true; }
+            catch (OperationCanceledException) { return false; }
         }
+
+        /// <summary>Has Sunshine forget the Moonlights of handhelds that were forgotten here.</summary>
+        public Task ForgetInSunshineAsync() => _forgets.RunAsync();
 
         /// <summary>Sunshine's API with the host's login; null when Sunshine isn't installed or set up here.</summary>
         public SunshineClient? Sunshine() =>
@@ -118,12 +129,22 @@ namespace ScarlettHost
             return File.Exists(path) ? path : null;
         }
 
-        private static bool SunshineRuns()
+        /// <summary>
+        /// Whether Sunshine is up, and whether it answers yet: after it starts it looks for controllers and encoders first,
+        /// up to a minute (longest without ViGEmBus), and until then neither Moonlight nor its API gets anywhere.
+        /// </summary>
+        public static (bool Starting, bool Answers) SunshineState()
         {
-            if (Dev.Folder != null) return true;
+            if (Dev.Folder != null) return (true, true);
             var found = Process.GetProcessesByName("sunshine");
             foreach (var p in found) p.Dispose();
-            return found.Length > 0;
+            if (found.Length == 0) return (false, false);
+            try
+            {
+                var ports = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Select(l => l.Port).ToHashSet();
+                return (true, ports.Contains(SunshineRelease.StreamPort) && ports.Contains(SunshineRelease.ApiPort));
+            }
+            catch (NetworkInformationException) { return (true, true); }
         }
 
         // ── Games ───────────────────────────────────────────────────────
@@ -136,7 +157,7 @@ namespace ScarlettHost
                 try
                 {
                     var scarlett = ScarlettFolder();
-                    _throughScarlett = scarlett != null;
+                    _scarlett = scarlett != null ? Path.GetFileName(Path.GetDirectoryName(scarlett)) : null;
                     _games = scarlett != null ? HostLibrary.FromScarlett(File.ReadAllText(Path.Combine(scarlett, "library.json")))
                         : Dev.Folder == null && SteamRoot() is { } steam ? HostLibrary.FromSteam(steam) : Array.Empty<HostGame>();
                 }
@@ -154,7 +175,7 @@ namespace ScarlettHost
         public Task<bool> LaunchAsync(string key)
         {
             var games = Games();
-            if (LaunchPlan.For(key, games, _throughScarlett) is not { } command) return Task.FromResult(false);
+            if (LaunchPlan.For(key, games, _scarlett != null) is not { } command) return Task.FromResult(false);
             // A PC woken over the network goes back to sleep after two minutes unless somebody is there: somebody is, and
             // Sunshine keeps it awake from when the picture starts.
             SetThreadExecutionState(SystemRequired | DisplayRequired);
@@ -166,7 +187,8 @@ namespace ScarlettHost
             try
             {
                 // Scarlett starts for the link when it isn't running, and plays the game once its library is there.
-                Process.Start(new ProcessStartInfo(command.Uri) { UseShellExecute = true })?.Dispose();
+                if (command.ThroughScarlett && _scarlett is { } package) AppLink.OpenIn(package, command.Uri);
+                else AppLink.Open(command.Uri);
                 return Task.FromResult(true);
             }
             catch (Win32Exception ex)
@@ -221,6 +243,39 @@ namespace ScarlettHost
             }
             catch (Exception ex) when (ex is COMException or InvalidCastException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { }
             return false;
+        }
+
+        /// <summary>
+        /// Whether Windows Firewall lets handhelds in (<see cref="FirewallRule.LetsHandheldsIn"/>); null when it can't be
+        /// read. Reading needs no administrator. It takes a moment: there are hundreds of rules.
+        /// </summary>
+        public static bool? AllowedOnNetwork(int apiPort)
+        {
+            try
+            {
+                if (Type.GetTypeFromProgID("HNetCfg.FwPolicy2") is not { } type || Activator.CreateInstance(type) is not { } instance) return null;
+                string program = Environment.ProcessPath!;
+                var rules = new List<FirewallRule>();
+                dynamic policy = instance;
+                if (Off(policy)) return true;
+                foreach (dynamic rule in policy.Rules)
+                {
+                    string? name = rule.Name as string, path = rule.ApplicationName as string;
+                    if (name != ElevatedScripts.FirewallRule && !string.Equals(path, program, StringComparison.OrdinalIgnoreCase)) continue;
+                    int protocol = (int)rule.Protocol;
+                    rules.Add(new FirewallRule(name ?? "", path, (int)rule.Action == 1, (bool)rule.Enabled, (int)rule.Direction == 1, protocol,
+                        protocol is FirewallRule.Tcp or FirewallRule.Udp ? rule.LocalPorts as string : null, (int)rule.Profiles));
+                }
+                return FirewallRule.LetsHandheldsIn(rules, program, apiPort, HostProtocol.DiscoveryPort);
+            }
+            catch (Exception ex) when (ex is COMException or InvalidCastException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or UnauthorizedAccessException) { return null; }
+        }
+
+        /// <summary>Windows Firewall is off on private networks: nothing to set.</summary>
+        private static bool Off(dynamic policy)
+        {
+            try { return !(bool)policy.FirewallEnabled[FirewallRule.Private]; }
+            catch (Exception ex) when (ex is COMException or InvalidCastException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return false; }
         }
 
         private const uint SystemRequired = 1, DisplayRequired = 2;

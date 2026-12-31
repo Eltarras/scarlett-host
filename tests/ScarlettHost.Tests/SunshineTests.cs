@@ -47,30 +47,30 @@ namespace ScarlettHost.Tests
 
         private static readonly IPAddress Ally = IPAddress.Parse("192.168.1.40");
 
-        private static Task<bool> Pair(FakeSunshine sunshine, string pin = "0427") => new SunshineClient(sunshine, "scarletthost", "pw")
+        private static Task<EnginePairing> Pair(FakeSunshine sunshine, string pin = "0427") => new SunshineClient(sunshine, "scarletthost", "pw")
             .PairAsync(Ally, pin, "ROG Ally (Scarlett 0f0f)", TimeSpan.FromMilliseconds(300), CancellationToken.None, TimeSpan.FromMilliseconds(1));
 
         [Fact]
         public async Task ThePinGoesToThePairingFromTheHandheld()
         {
             var sunshine = new FakeSunshine();
-            Assert.True(await Pair(sunshine));
+            Assert.Equal(EnginePairing.Paired, await Pair(sunshine));
             var posted = Assert.Single(sunshine.Posted);
             Assert.Contains("\"pairing_id\":\"0123456789abcdef0123456789abcdef\"", posted);
             Assert.Contains("\"pin\":\"0427\"", posted);
             Assert.Contains("\"name\":\"ROG Ally (Scarlett 0f0f)\"", posted);
-            Assert.True(await Pair(new FakeSunshine { Status = "\"true\"" }));
-            Assert.False(await Pair(new FakeSunshine { Status = "false" }));
+            Assert.Equal(EnginePairing.Paired, await Pair(new FakeSunshine { Status = "\"true\"" }));
+            Assert.Equal(EnginePairing.Refused, await Pair(new FakeSunshine { Status = "false" }));
         }
 
         [Theory]
-        [InlineData("""{"pairings":[]}""")]
-        [InlineData("""{"pairings":[{"id":"a","name":"","address":"192.168.1.66"}]}""")] // the only one waiting, but somebody else's
-        [InlineData("""{"pairings":[{"id":"a","address":"192.168.1.40"},{"id":"b","address":"192.168.1.40"}]}""")] // which is Moonlight's?
-        public async Task ThePinGoesToNobodyElse(string pending)
+        [InlineData("""{"pairings":[]}""", EnginePairing.NobodyAsked)]
+        [InlineData("""{"pairings":[{"id":"a","name":"","address":"192.168.1.66"}]}""", EnginePairing.NobodyAsked)] // the only one waiting, but somebody else's
+        [InlineData("""{"pairings":[{"id":"a","address":"192.168.1.40"},{"id":"b","address":"192.168.1.40"}]}""", EnginePairing.Several)] // which is Moonlight's?
+        public async Task ThePinGoesToNobodyElse(string pending, EnginePairing how)
         {
             var sunshine = new FakeSunshine { Pending = pending };
-            Assert.False(await Pair(sunshine));
+            Assert.Equal(how, await Pair(sunshine));
             Assert.Empty(sunshine.Posted);
         }
 
@@ -78,7 +78,7 @@ namespace ScarlettHost.Tests
         public async Task OnlyFourDigitsAreAPin()
         {
             var sunshine = new FakeSunshine();
-            Assert.False(await Pair(sunshine, "42"));
+            Assert.Equal(EnginePairing.Refused, await Pair(sunshine, "42"));
             Assert.Empty(sunshine.Posted);
         }
 
@@ -94,6 +94,50 @@ namespace ScarlettHost.Tests
             };
             Assert.True(await new SunshineClient(sunshine, "scarletthost", "pw").ForgetAsync("Scarlett aaaa", CancellationToken.None));
             Assert.Equal(new[] { """/api/clients/unpair {"uuid":"1"}""", """/api/clients/unpair {"uuid":"3"}""" }, sunshine.Posted);
+        }
+
+        /// <summary>A Sunshine with one Moonlight, that refuses to unpair one it doesn't have (any more), and takes a moment for everything.</summary>
+        private sealed class SlowSunshine(string tag) : HttpMessageHandler
+        {
+            public int Unpaired;
+            private int _has = 1;
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            {
+                bool list = request.Method == HttpMethod.Get, has = Volatile.Read(ref _has) == 1;
+                bool done = !list && Interlocked.Exchange(ref _has, 0) == 1;
+                await Task.Delay(done ? 400 : 50, ct); // gone at once, said later
+                if (done) Interlocked.Increment(ref Unpaired);
+                var text = list ? $$"""{"status":true,"named_certs":[{{(has ? $$"""{"name":"Ally ({{tag}})","uuid":"1"}""" : "")}}]}""" : $$"""{"status":{{(done ? "true" : "false")}}}""";
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(text, Encoding.UTF8, "application/json") };
+            }
+
+            protected override void Dispose(bool disposing) { } // each pass connects anew
+        }
+
+        /// <summary>Removing everything forgets the handhelds, which starts a pass of its own beside it: neither may take the other's work for a refusal.</summary>
+        [Fact]
+        public async Task ForgettingTwiceAtOnceLeavesNothingToForget()
+        {
+            var dir = Directory.CreateTempSubdirectory("scarletthost").FullName;
+            try
+            {
+                var state = HostState.Load(Path.Combine(dir, "host.json"), t => "p:" + t, t => t[2..]);
+                state.SetSunshineLogin("scarletthost", "pw", "AB12");
+                var id = Guid.NewGuid().ToString("N");
+                state.Pair(id, "Ally", "token", DateTimeOffset.UtcNow);
+                state.Forget(id);
+                Assert.Single(state.EngineForgets);
+                var sunshine = new SlowSunshine(PairedClient.EngineTag(id));
+                var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                var forgets = new SunshineForgets(state, () => new SunshineClient(sunshine, "scarletthost", "pw"), log.Enqueue);
+                var first = forgets.RunAsync();
+                await forgets.RunAsync();
+                Assert.Empty(state.EngineForgets); // as soon as the second is back, whichever of them did it
+                await first;
+                Assert.Equal((1, 1), (sunshine.Unpaired, log.Count));
+            }
+            finally { Directory.Delete(dir, recursive: true); }
         }
 
         [Fact]
@@ -172,6 +216,7 @@ namespace ScarlettHost.Tests
             Assert.Contains("GetFolderPath('ProgramFiles')", script);
             Assert.Contains("remoteip=localsubnet", script);
             Assert.Equal(2, script.Count(c => c == '"')); // the one pair around it
+            Assert.Contains("'origin_web_ui_allowed = pc'", script);
         }
 
         [Fact]

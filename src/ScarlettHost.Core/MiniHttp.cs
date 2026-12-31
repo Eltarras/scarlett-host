@@ -67,7 +67,10 @@ namespace ScarlettHost
                     await Task.Delay(100);
                     continue;
                 }
-                if ((client.Client.RemoteEndPoint as IPEndPoint)?.Address is not { } remote || !_takes(remote) || !Enter(remote))
+                IPAddress? remote = null;
+                try { remote = (client.Client.RemoteEndPoint as IPEndPoint)?.Address; }
+                catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { } // gone again already
+                if (remote == null || !_takes(remote) || !Enter(remote))
                 {
                     client.Dispose();
                     continue;

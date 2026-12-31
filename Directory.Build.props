@@ -1,0 +1,6 @@
+<Project>
+  <!-- The folder it is built in isn't in the programs: they carry their debugging information, and the log says where a failure was. -->
+  <PropertyGroup>
+    <PathMap>$(MSBuildThisFileDirectory)=/scarlett-host/</PathMap>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,32 @@
+# The whole way on a clean x64 Windows (tests/SetupTest): the real program sets up the real Sunshine, lets handhelds through the
+# firewall, pairs, starts a game, and takes everything away again. No picture: these machines have no graphics card.
+name: Setup test
+
+on:
+  pull_request:
+    paths: ['src/**', 'tests/SetupTest/**', '.github/workflows/setup-test.yml']
+  workflow_dispatch:
+    inputs:
+      pairings:
+        description: How many times to pair, each with a Moonlight that has never been there
+        default: '3'
+
+permissions:
+  contents: read
+
+jobs:
+  x64:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - run: dotnet publish src/ScarlettHost/ScarlettHost.csproj --configuration Release --runtime win-x64 --output publish
+      - run: dotnet build tests/SetupTest/SetupTest.csproj --configuration Release --output setup-test
+      # The machine has it off or on as GitHub likes; a player's PC has it on.
+      - run: Set-NetFirewallProfile -All -Enabled True
+      - run: setup-test\SetupTest.exe publish\ScarlettHost.exe
+        env:
+          SETUP_TEST_PAIRINGS: ${{ inputs.pairings || '3' }}

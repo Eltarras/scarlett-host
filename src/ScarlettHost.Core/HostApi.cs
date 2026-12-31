@@ -15,6 +15,10 @@ namespace ScarlettHost
     /// <summary>What the host's API needs from the PC: what it announces, its games, and starting one.</summary>
     public interface IHostPc
     {
+        /// <summary>Who this PC is, for anyone who asks: made from what is at hand, as strangers can ask without end.</summary>
+        HostAnnouncement Who();
+
+        /// <summary>Everything a paired handheld is told.</summary>
         HostAnnouncement Announce();
 
         IReadOnlyList<HostGame> Games();
@@ -63,9 +67,29 @@ namespace ScarlettHost
             try { return await AnswerAsync(request, path); }
             catch (Exception ex)
             {
-                _log($"{Known(path)}: {ex.GetType().Name}");
+                LogNowAndThen($"{Known(path)}: {ex.GetType().Name}");
                 return HttpResponseData.Empty(500);
             }
+        }
+
+        private long _saidAt = long.MinValue / 2;
+        private int _unsaid;
+
+        /// <summary>What anyone on the network can cause without end is logged once a minute, so it can't push everything else out of the log.</summary>
+        private void LogNowAndThen(string text)
+        {
+            int before;
+            lock (_launching)
+            {
+                long now = Environment.TickCount64;
+                if (now - _saidAt < 60_000)
+                {
+                    _unsaid++;
+                    return;
+                }
+                (_saidAt, before, _unsaid) = (now, _unsaid, 0);
+            }
+            _log(before == 0 ? text : $"{text} (and {before} like it before)");
         }
 
         private async Task<HttpResponseData> AnswerAsync(HttpRequestData request, string path)
@@ -73,12 +97,14 @@ namespace ScarlettHost
             switch (request.Method, path)
             {
                 case ("GET", "/v1/info") when request.Header(HostProtocol.SignatureHeader) == null:
-                    return Ok(_pc.Announce().Public());
+                    return Ok(_pc.Who().Public());
                 case ("POST", "/v1/pair/start"):
                 {
                     if (Read<PairStartRequest>(request) is not { } start) return HttpResponseData.Empty(400);
                     var (outcome, answer) = _pairing.Start(start, request.Remote);
-                    _log($"pairing asked for by {PairingManager.Clean(start.ClientName)}: {outcome}");
+                    var said = $"pairing asked for by {PairingManager.Clean(start.ClientName)}: {outcome}";
+                    if (outcome == PairStart.Started) _log(said);
+                    else LogNowAndThen(said);
                     return outcome switch
                     {
                         PairStart.Started => Ok(answer!),
@@ -91,7 +117,8 @@ namespace ScarlettHost
                 {
                     if (Read<PairFinishRequest>(request) is not { } finish) return HttpResponseData.Empty(400);
                     var (outcome, answer, left) = _pairing.Finish(finish, request.Remote);
-                    _log($"pairing: {outcome}");
+                    if (outcome == PairOutcome.Unknown) LogNowAndThen($"pairing: {outcome}");
+                    else _log($"pairing: {outcome}");
                     return outcome switch
                     {
                         PairOutcome.Paired => Ok(answer!),
@@ -148,7 +175,11 @@ namespace ScarlettHost
                         _log($"{client.Name}: Moonlight and Sunshine: {(paired == null ? "Sunshine isn't set up" : paired.Value ? "paired" : "didn't pair")}");
                         return HttpResponseData.Empty(paired switch { true => 204, false => 409, null => 503 });
                     }
-                    finally { _enginePairing.Release(); }
+                    finally
+                    {
+                        _state.EngineMayHavePaired(client.Id);
+                        _enginePairing.Release();
+                    }
                 }
                 case "/v1/unpair":
                     _state.Forget(client.Id);
@@ -182,24 +213,26 @@ namespace ScarlettHost
 
     /// <summary>
     /// Answers a handheld's search (<see cref="HostProtocol.Probe"/>, broadcast to UDP <see cref="HostProtocol.DiscoveryPort"/>)
-    /// with who this PC is, sent back to where the search came from. A few answers a second at most: with a forged sender
-    /// address they would go to somebody else.
+    /// with who this PC is, sent back to where the search came from. A few answers a second at most, and fewer to one address:
+    /// with a forged sender address they would go to somebody else.
     /// </summary>
     public sealed class DiscoveryResponder : IDisposable
     {
-        private const int AnswersPerSecond = 10;
+        private const int AnswersPerSecond = 10, AnswersPerAddress = 3;
         private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
         private readonly UdpClient _udp;
-        private readonly Func<HostAnnouncement> _announce;
+        private readonly Func<HostAnnouncement> _who;
+        private readonly Action<string> _log;
         private readonly CancellationTokenSource _stop = new();
 
-        public DiscoveryResponder(IPAddress address, int port, Func<HostAnnouncement> announce)
+        public DiscoveryResponder(IPAddress address, int port, Func<HostAnnouncement> who, Action<string>? log = null)
         {
             _udp = new UdpClient(AddressFamily.InterNetwork);
             // Nobody else may answer in this program's place by listening on the same port.
             _udp.ExclusiveAddressUse = true;
             _udp.Client.Bind(new IPEndPoint(address, port));
-            _announce = announce;
+            _who = who;
+            _log = log ?? (_ => { });
         }
 
         public int Port => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
@@ -211,6 +244,7 @@ namespace ScarlettHost
             var probe = Encoding.ASCII.GetBytes(HostProtocol.Probe);
             long second = 0;
             int answers = 0;
+            var to = new Dictionary<IPAddress, int>();
             while (!_stop.IsCancellationRequested)
             {
                 try
@@ -218,13 +252,26 @@ namespace ScarlettHost
                     var received = await _udp.ReceiveAsync(_stop.Token);
                     if (!received.Buffer.AsSpan().SequenceEqual(probe) || !HostNetwork.IsLocal(received.RemoteEndPoint.Address)) continue;
                     long now = Environment.TickCount64 / 1000;
-                    if (now != second) (second, answers) = (now, 0);
-                    if (++answers > AnswersPerSecond) continue;
-                    var answer = JsonSerializer.SerializeToUtf8Bytes(_announce().Public(), Json);
+                    if (now != second)
+                    {
+                        (second, answers) = (now, 0);
+                        to.Clear();
+                    }
+                    int here = to.GetValueOrDefault(received.RemoteEndPoint.Address);
+                    if (here >= AnswersPerAddress || answers >= AnswersPerSecond) continue;
+                    to[received.RemoteEndPoint.Address] = here + 1;
+                    answers++;
+                    var answer = JsonSerializer.SerializeToUtf8Bytes(_who().Public(), Json);
                     await _udp.SendAsync(answer, answer.Length, received.RemoteEndPoint);
                 }
                 catch (Exception) when (_stop.IsCancellationRequested) { return; }
                 catch (SocketException) { await Task.Delay(100); }
+                catch (Exception ex)
+                {
+                    // Whatever it was, the next search is answered: ending here would hide this PC until it is started again.
+                    _log($"search: {ex.GetType().Name}");
+                    await Task.Delay(1000);
+                }
             }
         }
 

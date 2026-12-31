@@ -20,66 +20,75 @@ namespace ScarlettHost
     /// </summary>
     internal static class SunshineSetup
     {
-        public enum Result { Ready, Declined, Failed }
+        /// <summary>How setting it up went; with neither, the player closed the sign-in.</summary>
+        public sealed record Outcome(bool Ready, string? Why = null);
+
+        /// <summary>How long Sunshine gets to answer once it is installed: it looks for controllers and encoders first.</summary>
+        private static readonly TimeSpan AnswerLimit = TimeSpan.FromSeconds(100);
 
         private static bool IsArm => RuntimeInformation.OSArchitecture == Architecture.Arm64;
 
-        public static async Task<Result> RunAsync(HostState state, WindowsPc pc, string folder, Action<string> say, Action<string> log)
+        public static async Task<Outcome> RunAsync(HostState state, WindowsPc pc, string folder, IWin32Window? owner, Action<string> say, Action<string> log, bool onlyFinish = false)
         {
             using (var existing = pc.Sunshine())
-                if (existing != null && await existing.SignedInAsync(CancellationToken.None) == true) return Result.Ready;
-            if (WindowsPc.SunshinePath() != null) return AskForLogin(state, log);
+                if (state.SunshineReady && existing != null && await existing.SignedInAsync(CancellationToken.None) == true) return new(true);
+            if (WindowsPc.SunshinePath() != null)
+            {
+                // It was installed before but didn't answer in time.
+                if (state.FirstLogin() is { } waiting)
+                {
+                    var finished = await FinishAsync(state, waiting, say, log);
+                    // Asked for a login only when Sunshine has another one: one that doesn't answer won't take that either.
+                    if (finished.Ready || onlyFinish || state.FirstLogin() != null) return finished;
+                }
+                return await AskForLoginAsync(state, pc, owner, say, log);
+            }
 
             var msi = Path.Combine(folder, $"Sunshine-{Guid.NewGuid():N}.msi");
             try
             {
                 say("Downloading Sunshine…");
-                using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(15), MaxResponseContentBufferSize = SunshineRelease.MaxBytes };
+                using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("ScarlettHost/1.0");
-                var bytes = await http.GetByteArrayAsync(SunshineRelease.InstallerUrl(IsArm));
+                var bytes = await Download.ReadAsync(http, SunshineRelease.InstallerUrl(IsArm), SunshineRelease.MaxBytes, percent => say($"Downloading Sunshine… {percent} %"), CancellationToken.None);
                 if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(SunshineRelease.Sha256(IsArm), StringComparison.OrdinalIgnoreCase))
                 {
                     log("Sunshine's download isn't the release Scarlett Host expects: not installed");
-                    return Result.Failed;
+                    return new(false, NotGenuine);
                 }
                 await File.WriteAllBytesAsync(msi, bytes);
 
-                // On the command line for a moment, where other programs could see it: replaced as soon as Sunshine answers.
+                // On a command line, which other programs can see and Windows may note in its event log: it isn't taken for the
+                // login, and is replaced as soon as Sunshine answers (at the next start, if it doesn't in time).
                 var first = SunshineRelease.NewPassword();
-                say("Installing Sunshine (approve the administrator prompt)…");
+                say("Installing Sunshine… Windows asks for your approval first.");
                 if (await ElevatedAsync(ElevatedScripts.InstallSunshine(msi, SunshineRelease.Sha256(IsArm), SunshineRelease.User, first)) is not { } exit)
                 {
                     log("Sunshine: administrator approval declined");
-                    return Result.Declined;
+                    return new(false, "Sunshine wasn't installed: Windows' question for approval was declined.");
                 }
                 if (exit != 0) log($"Sunshine: the installation ended with {exit}");
-                if (exit is not (0 or ElevatedScripts.ServiceExit)) return Result.Failed;
-
-                // Its service takes a moment to answer.
-                for (int i = 0; i < 30; i++)
-                {
-                    if (await TakeLoginAsync(state, SunshineRelease.User, first) == true)
+                if (exit is not (0 or ElevatedScripts.ServiceExit))
+                    return new(false, exit switch
                     {
-                        var next = SunshineRelease.NewPassword();
-                        using (var sunshine = pc.Sunshine()!)
-                            if (!await sunshine.SetPasswordAsync(SunshineRelease.User, first, next, CancellationToken.None))
-                            {
-                                log("Sunshine is installed, but didn't take its lasting password");
-                                return Result.Failed;
-                            }
-                        state.SetSunshineLogin(SunshineRelease.User, next, state.Config.SunshineCertificate!);
-                        log($"Sunshine {SunshineRelease.Version} is installed and set up");
-                        return Result.Ready;
-                    }
-                    await Task.Delay(TimeSpan.FromSeconds(1.5));
-                }
-                log("Sunshine is installed, but its API doesn't answer");
-                return Result.Failed;
+                        ElevatedScripts.HashExit => NotGenuine,
+                        ElevatedScripts.LoginExit => "Sunshine is installed, but couldn't be given a login. Choose Sign in, then “I don't know the login”.",
+                        _ => "Sunshine's installer failed. Restart this PC, then try again.",
+                    });
+
+                state.SetFirstLogin(first);
+                return await FinishAsync(state, first, say, log);
             }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            catch (InvalidDataException) { return new(false, NotGenuine); }
+            catch (HttpRequestException ex)
+            {
+                log($"Sunshine: {ex.GetType().Name} {ex.HttpRequestError}");
+                return new(false, "Sunshine couldn't be downloaded. Check this PC's internet connection, then try again.");
+            }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException or System.Text.Json.JsonException)
             {
                 log($"Sunshine: {ex.GetType().Name}");
-                return Result.Failed;
+                return new(false, $"Sunshine couldn't be set up ({ex.Message.TrimEnd('.')}). Try again.");
             }
             finally
             {
@@ -87,17 +96,65 @@ namespace ScarlettHost
             }
         }
 
+        /// <summary>Sunshine was given a first login: waits until it answers, and swaps that for the lasting one.</summary>
+        private static async Task<Outcome> FinishAsync(HostState state, string first, Action<string> say, Action<string> log)
+        {
+            say("Waiting for Sunshine to start. That can take a minute…");
+            for (var waited = Stopwatch.StartNew(); waited.Elapsed < AnswerLimit; await Task.Delay(TimeSpan.FromSeconds(1.5)))
+            {
+                var (signedIn, certificate) = await TryLoginAsync(SunshineRelease.User, first);
+                if (signedIn == null) continue;
+                if (signedIn == false || certificate == null)
+                {
+                    state.SetFirstLogin(null);
+                    log("Sunshine has another login than it was given here");
+                    return new(false, "Sunshine has another login than Scarlett Host gave it. Sign in with that one.");
+                }
+                var next = SunshineRelease.NewPassword();
+                using (var sunshine = new SunshineClient(SunshineClient.Local(certificate), SunshineRelease.User, first, WindowsPc.SunshineApi))
+                {
+                    bool took = false;
+                    try { took = await sunshine.SetPasswordAsync(SunshineRelease.User, first, next, CancellationToken.None); }
+                    catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+                    {
+                        // Whether it took it, only trying it tells.
+                        log($"Sunshine's lasting password: {ex.GetType().Name}");
+                        using var again = new SunshineClient(SunshineClient.Local(certificate), SunshineRelease.User, next, WindowsPc.SunshineApi);
+                        took = await again.SignedInAsync(CancellationToken.None) == true;
+                    }
+                    if (!took)
+                    {
+                        log("Sunshine didn't take its lasting password");
+                        return new(false, "Sunshine didn't take its lasting password. Try again.");
+                    }
+                }
+                state.SetSunshineLogin(SunshineRelease.User, next, certificate);
+                state.SetFirstLogin(null);
+                log("Sunshine is set up");
+                return new(true);
+            }
+            log("Sunshine is installed, but its API doesn't answer");
+            return new(false, "Sunshine is installed, but doesn't answer yet. Try again in a minute, or restart this PC first.");
+        }
+
+        private const string NotGenuine = "What was downloaded isn't the Sunshine release Scarlett Host expects, so it wasn't installed.";
+
         /// <summary>
         /// Tries a login on the Sunshine of this PC and keeps it, with the certificate Sunshine showed, when it is right.
         /// Null: Sunshine doesn't answer.
         /// </summary>
         public static async Task<bool?> TakeLoginAsync(HostState state, string user, string password)
         {
-            string? certificate = null;
-            using var client = new SunshineClient(SunshineClient.Local(null, seen => certificate = seen), user, password, WindowsPc.SunshineApi);
-            var signedIn = await client.SignedInAsync(CancellationToken.None);
+            var (signedIn, certificate) = await TryLoginAsync(user, password);
             if (signedIn == true && certificate != null) state.SetSunshineLogin(user, password, certificate);
             return signedIn;
+        }
+
+        private static async Task<(bool? SignedIn, string? Certificate)> TryLoginAsync(string user, string password)
+        {
+            string? certificate = null;
+            using var client = new SunshineClient(SunshineClient.Local(null, seen => certificate = seen), user, password, WindowsPc.SunshineApi);
+            return (await client.SignedInAsync(CancellationToken.None), certificate);
         }
 
         /// <summary>Runs one of <see cref="ElevatedScripts"/> after Windows' own administrator prompt; its exit code, or null when that was declined.</summary>
@@ -114,28 +171,43 @@ namespace ScarlettHost
             catch (Win32Exception) { return null; }
         }
 
-        /// <summary>Sunshine installed by the player: their login for its web interface, checked against Sunshine before it is kept.</summary>
-        private static Result AskForLogin(HostState state, Action<string> log)
+        /// <summary>
+        /// Sunshine installed by the player: their login for its web interface, checked against Sunshine before it is kept. Who
+        /// doesn't know it can have Scarlett Host give Sunshine a new one (administrator approval).
+        /// </summary>
+        private static async Task<Outcome> AskForLoginAsync(HostState state, WindowsPc pc, IWin32Window? owner, Action<string> say, Action<string> log)
         {
+            say("Waiting for you to sign in to Sunshine…");
             using var form = new LoginForm();
-            while (form.ShowDialog() == DialogResult.OK)
+            while (form.ShowDialog(owner) is var answer && answer != DialogResult.Cancel)
             {
-                // Off the window thread: waiting on it here would block the reply the check needs.
-                switch (Task.Run(() => TakeLoginAsync(state, form.User, form.Password)).GetAwaiter().GetResult())
+                if (answer == DialogResult.Retry)
+                {
+                    if (MessageBox.Show(owner, "Give Sunshine a new login? Scarlett Host makes one and keeps it. The old one stops working on Sunshine's web page; paired devices stay paired.\n\nWindows asks for your approval.",
+                        "Scarlett Host", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) continue;
+                    var first = SunshineRelease.NewPassword();
+                    var exit = await ElevatedAsync(ElevatedScripts.NewSunshineLogin(SunshineRelease.User, first));
+                    log($"Sunshine: a new login: {(exit == null ? "approval declined" : $"ended with {exit}")}");
+                    if (exit == null) continue;
+                    if (exit is not (0 or ElevatedScripts.ServiceExit)) return new(false, "Sunshine couldn't be given a new login. Uninstall it in Windows' Settings → Apps, then set it up here again.");
+                    state.SetFirstLogin(first);
+                    return await FinishAsync(state, first, say, log);
+                }
+                // Off the window thread, which stays free meanwhile.
+                switch (await Task.Run(() => TakeLoginAsync(state, form.User, form.Password)))
                 {
                     case true:
                         log("Sunshine: signed in with the player's login");
-                        return Result.Ready;
+                        return new(true);
                     case false:
-                        MessageBox.Show("Sunshine didn't accept that login. Use the one you sign in to Sunshine's web page with.", "Scarlett Host",
-                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(owner, "Sunshine didn't accept that login. Use the one you sign in to Sunshine's web page with.", "Scarlett Host", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         break;
                     default:
-                        MessageBox.Show("Sunshine doesn't answer. Check that it is running, then try again.", "Scarlett Host", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(owner, "Sunshine doesn't answer. It can take a minute after it starts: try again then.", "Scarlett Host", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         break;
                 }
             }
-            return Result.Declined;
+            return new(false);
         }
 
         private sealed class LoginForm : Form
@@ -164,6 +236,9 @@ namespace ScarlettHost
                 layout.Controls.Add(_password);
                 var ok = new Button { Text = "Sign in", DialogResult = DialogResult.OK, AutoSize = true, Margin = new Padding(0, 12, 0, 0) };
                 layout.Controls.Add(ok);
+                var lost = new LinkLabel { Text = "I don't know the login", AutoSize = true, Margin = new Padding(0, 12, 0, 0) };
+                lost.LinkClicked += (_, _) => DialogResult = DialogResult.Retry;
+                layout.Controls.Add(lost);
                 AcceptButton = ok;
                 Controls.Add(layout);
                 ResumeLayout(performLayout: false);

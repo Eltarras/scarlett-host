@@ -6,8 +6,8 @@ using System.Linq;
 namespace ScarlettHost
 {
     /// <summary>
-    /// The only things Scarlett Host does as administrator, each asked for once by its menu: installing Sunshine, and the
-    /// firewall's rules. Each is a short script for Windows PowerShell on the command line itself, which the administrator
+    /// The only things Scarlett Host does as administrator, each asked for by the player: installing Sunshine, starting it, and
+    /// the firewall's rules. Each is a short script for Windows PowerShell on the command line itself, which the administrator
     /// prompt shows and nothing can change afterwards; there is no script file. It names every program by its full path in
     /// Windows' own folder and loads modules from there only, so nothing in a folder of the player's is run.
     /// </summary>
@@ -45,13 +45,33 @@ namespace ScarlettHost
                 + $"elseif (-not [IO.File]::Exists($files + '\\Sunshine\\sunshine.exe')) {{ $code = {MissingExit} }} else {{ "
                 + $"[void](Run ($sys + '\\net.exe') 'stop {SunshineRelease.ServiceName}'); "
                 + "$conf = $files + '\\Sunshine\\config\\sunshine.conf'; $text = ''; if ([IO.File]::Exists($conf)) { $text = [IO.File]::ReadAllText($conf) }; "
-                + "foreach ($set in @('origin_web_ui_allowed = pc', 'gamepad_driver = vigembus')) { if ($text -notmatch $set.Split(' ')[0]) { $text = $text.TrimEnd() + [Environment]::NewLine + $set + [Environment]::NewLine } }; "
+                + Configure
                 + "[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($conf)); [IO.File]::WriteAllText($conf, $text.TrimStart()); "
                 + "[void](Run ($sys + '\\netsh.exe') 'advfirewall firewall set rule name=Sunshine dir=in new profile=private remoteip=localsubnet'); "
                 + $"if ((Run ($files + '\\Sunshine\\sunshine.exe') '--creds {user} {firstPassword}') -ne 0) {{ $code = {LoginExit} }}; "
                 + $"if ((Run ($sys + '\\net.exe') 'start {SunshineRelease.ServiceName}') -ne 0 -and $code -eq 0) {{ $code = {ServiceExit} }} }} "
                 + "} finally { [IO.Directory]::Delete($dir, $true) }; exit $code");
         }
+
+        /// <summary>
+        /// On <c>$text</c>, its configuration, which may be left from a Sunshine that was here before: its web page is for this PC
+        /// whatever was set, and the free controller driver is used unless another was chosen.
+        /// </summary>
+        internal const string Configure =
+            "$text = [Text.RegularExpressions.Regex]::Replace($text, '(?m)^[ \\t]*origin_web_ui_allowed[ \\t]*=.*(\\r?\\n|\\z)', '').TrimEnd() + [Environment]::NewLine + 'origin_web_ui_allowed = pc' + [Environment]::NewLine; "
+            + "if ($text -notmatch '(?m)^[ \\t]*gamepad_driver[ \\t]*=') { $text += 'gamepad_driver = vigembus' + [Environment]::NewLine }; ";
+
+        /// <summary>Gives the Sunshine that is here another login for its web page and API, for a player who doesn't know the one it has.</summary>
+        public static string NewSunshineLogin(string user, string password)
+        {
+            if (!Plain(user) || !Plain(password)) throw new ArgumentException("The login must be letters and digits.");
+            return Arguments(Start + $"$code = 0; [void](Run ($sys + '\\net.exe') 'stop {SunshineRelease.ServiceName}'); "
+                + $"if ((Run ($files + '\\Sunshine\\sunshine.exe') '--creds {user} {password}') -ne 0) {{ $code = {LoginExit} }}; "
+                + $"if ((Run ($sys + '\\net.exe') 'start {SunshineRelease.ServiceName}') -ne 0 -and $code -eq 0) {{ $code = {ServiceExit} }}; exit $code");
+        }
+
+        /// <summary>Starts Sunshine's service, which starts with Windows but was stopped.</summary>
+        public static string StartSunshine() => Arguments(Start + $"exit (Run ($sys + '\\net.exe') 'start {SunshineRelease.ServiceName}')");
 
         /// <summary>
         /// Lets handhelds on the local network reach the API and the search, on networks Windows counts as private. Rules for

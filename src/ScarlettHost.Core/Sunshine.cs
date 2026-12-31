@@ -36,6 +36,9 @@ namespace ScarlettHost
         /// <summary>Its web interface and API, by this PC's own address (a name could be made to point elsewhere).</summary>
         public const string ApiBase = "https://127.0.0.1:47990";
 
+        /// <summary>Where it answers Moonlight, and where its web page and API are. It has both once it is ready.</summary>
+        public const int StreamPort = 47989, ApiPort = 47990;
+
         public const string ServiceName = "SunshineService", User = "scarletthost";
 
         /// <summary>A password for Sunshine's API: letters and digits only.</summary>
@@ -48,6 +51,18 @@ namespace ScarlettHost
 
     /// <summary>A pairing Sunshine is waiting on: Moonlight asked, and the PIN hasn't been given yet.</summary>
     public sealed record SunshinePending(string Id, string Name, string Address);
+
+    /// <summary>How giving Sunshine a Moonlight's PIN went.</summary>
+    public enum EnginePairing
+    {
+        Paired,
+        /// <summary>No Moonlight asked it to pair from that address in time: it never reached Sunshine.</summary>
+        NobodyAsked,
+        /// <summary>Several asked from there, and whose PIN it is can't be told.</summary>
+        Several,
+        /// <summary>Sunshine and Moonlight didn't finish: another PIN, or they lost each other.</summary>
+        Refused,
+    }
 
     /// <summary>
     /// Sunshine's API on this PC (Basic login). Pairing Moonlight: Moonlight starts pairing with a PIN it was given, which
@@ -109,18 +124,18 @@ namespace ScarlettHost
         /// <summary>
         /// Gives the PIN to the pairing Moonlight started from <paramref name="from"/>, waiting up to <paramref name="wait"/>
         /// for it to show. Only to one from that very address, and only while it is the only one from there: the PIN is what
-        /// lets whoever has it in. True when Sunshine says pairing finished.
+        /// lets whoever has it in. <see cref="EnginePairing.Paired"/> when Sunshine says pairing finished.
         /// </summary>
-        public async Task<bool> PairAsync(IPAddress from, string pin, string name, TimeSpan wait, CancellationToken ct, TimeSpan? poll = null)
+        public async Task<EnginePairing> PairAsync(IPAddress from, string pin, string name, TimeSpan wait, CancellationToken ct, TimeSpan? poll = null)
         {
-            if (!HostProtocol.IsEnginePin(pin)) return false;
+            if (!HostProtocol.IsEnginePin(pin)) return EnginePairing.Refused;
             var until = DateTime.UtcNow + wait;
             while (true)
             {
                 var here = (await PendingAsync(ct)).Where(p => SameAddress(p.Address, from)).ToArray();
-                if (here.Length > 1) return false;
-                if (here.Length == 1) return await PostAsync("/api/pin", new() { ["pairing_id"] = here[0].Id, ["pin"] = pin, ["name"] = name }, ct);
-                if (DateTime.UtcNow >= until) return false;
+                if (here.Length > 1) return EnginePairing.Several;
+                if (here.Length == 1) return await PostAsync("/api/pin", new() { ["pairing_id"] = here[0].Id, ["pin"] = pin, ["name"] = name }, ct) ? EnginePairing.Paired : EnginePairing.Refused;
+                if (DateTime.UtcNow >= until) return EnginePairing.NobodyAsked;
                 await Task.Delay(poll ?? TimeSpan.FromMilliseconds(500), ct);
             }
         }

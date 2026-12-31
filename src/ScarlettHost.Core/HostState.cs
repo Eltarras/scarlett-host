@@ -33,10 +33,14 @@ namespace ScarlettHost
         /// <summary>The login for Sunshine's API (the password protected, as tokens are); null until Sunshine is set up.</summary>
         public string? SunshineUser { get; set; }
         public string? SunshineProtectedPassword { get; set; }
+        /// <summary>The password Sunshine was installed with, protected too: only until it answers and has its lasting one.</summary>
+        public string? SunshineProtectedFirst { get; set; }
         /// <summary>The certificate Sunshine showed when it was set up (SHA-256): the login is only ever sent to that one.</summary>
         public string? SunshineCertificate { get; set; }
         /// <summary>Handhelds forgotten here whose Moonlight Sunshine still has to forget (<see cref="PairedClient.EngineTag"/>).</summary>
         public List<string> EngineForgets { get; set; } = new();
+        /// <summary>The player was told that closing the window leaves Scarlett Host running.</summary>
+        public bool ToldItStays { get; set; }
     }
 
     /// <summary>
@@ -129,6 +133,24 @@ namespace ScarlettHost
             Save();
         }
 
+        /// <summary>Sunshine has a login Scarlett Host knows, and not the first one any more, which was on a command line.</summary>
+        public bool SunshineReady => FirstLogin() == null && SunshineLogin() != null;
+
+        /// <summary>The password Sunshine was installed with and still has; null once it has its lasting one.</summary>
+        public string? FirstLogin()
+        {
+            string? stored;
+            lock (_gate) stored = Config.SunshineProtectedFirst;
+            try { return stored == null ? null : _unprotect(stored); }
+            catch (Exception) { return null; }
+        }
+
+        public void SetFirstLogin(string? password)
+        {
+            lock (_gate) Config.SunshineProtectedFirst = password == null ? null : _protect(password);
+            Save();
+        }
+
         /// <summary>The handheld is forgotten: nothing it signs is taken from now on, and Sunshine is to forget its Moonlight.</summary>
         public void Forget(string clientId)
         {
@@ -137,6 +159,21 @@ namespace ScarlettHost
                 if (Config.Clients.RemoveAll(c => c.Id == clientId) == 0) return;
                 var tag = PairedClient.EngineTag(clientId);
                 if (Config.SunshineUser != null && !Config.EngineForgets.Contains(tag)) Config.EngineForgets.Add(tag);
+            }
+            Save();
+        }
+
+        /// <summary>
+        /// Sunshine may just have taken this handheld's Moonlight: when the handheld was forgotten while the two were pairing,
+        /// Sunshine is to forget it again.
+        /// </summary>
+        public void EngineMayHavePaired(string clientId)
+        {
+            lock (_gate)
+            {
+                var tag = PairedClient.EngineTag(clientId);
+                if (Config.SunshineUser == null || Config.Clients.Any(c => c.Id == clientId) || Config.EngineForgets.Contains(tag)) return;
+                Config.EngineForgets.Add(tag);
             }
             Save();
         }

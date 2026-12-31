@@ -137,8 +137,20 @@ namespace ScarlettHost
             PinDone?.Invoke(pairingId);
         }
 
-        /// <summary>No pairing starts now because of too many wrong PINs, or because the player refused one.</summary>
-        public bool Paused { get { lock (_gate) { var now = _now(); EndIfOver(now); return TooManyWrong(now) || _refused.Count > 0; } } }
+        /// <summary>No pairing starts now: too many wrong PINs, one the player refused, or too many that were asked for.</summary>
+        public bool Paused
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    var now = _now();
+                    EndIfOver(now);
+                    _starts.RemoveAll(s => s.At + Window <= now);
+                    return TooManyWrong(now) || _refused.Count > 0 || _starts.Count >= StartsInAll;
+                }
+            }
+        }
 
         /// <summary>The player lets handhelds pair again.</summary>
         public void AllowAgain()
@@ -200,21 +212,25 @@ namespace ScarlettHost
 
     /// <summary>
     /// Checks signed requests against the paired handhelds' tokens. One sent again is refused: those of the last minutes are
-    /// remembered, and those from before this program started aren't taken at all, as it can't remember them.
+    /// remembered, and those from before this program started aren't taken at all, as it can't remember them. When it started
+    /// is reckoned by how long it has run, not by what the clock said then: Windows may put a clock right that was hours ahead
+    /// when it started (another system on the same PC leaves it so), and handhelds would be refused until those hours are over.
     /// </summary>
     public sealed class RequestGuard
     {
         private readonly HostState _state;
         private readonly Func<DateTimeOffset> _now;
-        private readonly long _started;
-        private readonly Dictionary<string, DateTimeOffset> _seen = new();
+        private readonly Func<TimeSpan> _running;
+        private readonly Dictionary<string, TimeSpan> _seen = new();
         private readonly object _gate = new();
 
-        public RequestGuard(HostState state, Func<DateTimeOffset>? now = null)
+        /// <param name="running">How long this program has run, whatever happens to the clock.</param>
+        public RequestGuard(HostState state, Func<DateTimeOffset>? now = null, Func<TimeSpan>? running = null)
         {
             _state = state;
             _now = now ?? (() => DateTimeOffset.UtcNow);
-            _started = _now().ToUnixTimeSeconds();
+            var since = System.Diagnostics.Stopwatch.StartNew();
+            _running = running ?? (() => since.Elapsed);
         }
 
         /// <summary>Who signed the request, with the token its answer is signed with; both null when nobody did.</summary>
@@ -228,12 +244,13 @@ namespace ScarlettHost
             var client = _state.Clients.FirstOrDefault(c => c.Id == id);
             if (client == null) return (Signed.No, null, null);
             var now = _now();
-            long seconds = now.ToUnixTimeSeconds();
-            if (time < _started || time < seconds - HostProtocol.Skew.TotalSeconds || time > seconds + HostProtocol.Skew.TotalSeconds) return (Signed.WrongTime, client, token);
+            var running = _running();
+            long seconds = now.ToUnixTimeSeconds(), started = (now - running).ToUnixTimeSeconds();
+            if (time < started || time < seconds - HostProtocol.Skew.TotalSeconds || time > seconds + HostProtocol.Skew.TotalSeconds) return (Signed.WrongTime, client, token);
             lock (_gate)
             {
-                foreach (var old in _seen.Where(s => s.Value < now).Select(s => s.Key).ToArray()) _seen.Remove(old);
-                return _seen.TryAdd(signature, now + 2 * HostProtocol.Skew + TimeSpan.FromSeconds(1)) ? (Signed.Yes, client, token) : (Signed.No, null, null);
+                foreach (var old in _seen.Where(s => s.Value < running).Select(s => s.Key).ToArray()) _seen.Remove(old);
+                return _seen.TryAdd(signature, running + 2 * HostProtocol.Skew + TimeSpan.FromSeconds(1)) ? (Signed.Yes, client, token) : (Signed.No, null, null);
             }
         }
     }

@@ -1,7 +1,8 @@
 # Scarlett Host
 
 A small program for a gaming PC that lets [Scarlett](https://github.com/Eltarras/scarlett) on a handheld stream the
-games installed on it. It sits in the notification area, does nothing until a handheld asks, and does four things:
+games installed on it. Its window says what is ready and what isn't, with a button for each. Closed, it stays in the
+notification area, does nothing until a handheld asks, and does four things:
 
 - **Answers handhelds on the local network**, so that Scarlett finds this PC.
 - **Pairs once per handheld.** This PC shows a six-digit PIN, and the player types it on the handheld with the controller.
@@ -14,27 +15,55 @@ The picture is streamed by [Sunshine](https://github.com/SunshineStream/Sunshine
 [Moonlight](https://github.com/moonlight-stream/moonlight-qt) on the handheld, both separate programs (GPL-3.0). Moonlight
 streams the Desktop, where the game was just started.
 
-> Status: early, and not tried on real hardware yet. Scarlett's side is on its Experimental update channel.
+> Status: early. The whole way, from pairing to forgetting, was tried with the real Sunshine and Moonlight inside one virtual
+> machine, and not on a real gaming PC yet. Scarlett's side is on its Experimental update channel.
 
 ## Using it
 
 1. Run `ScarlettHost-x64.exe` (`-arm64` on an ARM PC) on the gaming PC. It is one file and needs nothing installed. It
    is signed with Scarlett's own certificate (`CN=ScarlettDev`), which Windows doesn't know, so it still warns the first
-   time: **More info → Run anyway**. If Windows asks about the firewall, either answer is fine: step 3 sets it.
-2. Right-click its icon and choose **Set up streaming (Sunshine)…**. This downloads a pinned release of Sunshine, checks
-   it, and installs it after Windows' administrator prompt. If Sunshine is here already, you sign in once with the login
-   of its web page instead.
-3. Choose **Allow on the network (firewall)…** (administrator prompt). The rules are for networks Windows counts as
-   *private*. If the menu says this network is public, open the setting from there and change it to private.
-4. Sunshine needs a driver to play the handheld's controller to games, and no longer brings one. If the menu offers
-   **Get the controller driver (ViGEmBus)…**, choose it, install ViGEmBus from the page that opens, and restart the PC.
-5. Choose **Start with Windows** if the PC should always be ready.
+   time: **More info → Run anyway**.
+   Its window opens, with a line for each of the next steps.
+2. **Streaming → Set up** downloads a pinned release of Sunshine, checks it, and installs it after Windows' administrator
+   prompt. Sunshine can take a minute to start. If it is here already, you sign in once with the login of its web page
+   instead, or have Scarlett Host give it a new one if you don't know it.
+3. **Network → Allow** lets handhelds through Windows Firewall (administrator prompt). Until then it doesn't listen at all. The rules are for networks Windows
+   counts as *private*. If the line then says this network is public, open the setting from there and change it to private.
+4. **Controller → Get it…** Sunshine needs a driver to play the handheld's controller to games, and no longer brings one.
+   Install ViGEmBus from the page that opens, and restart the PC.
+5. **Start with Windows → Turn on** if the PC should always be ready. It then starts without its window.
 6. On the handheld, in Scarlett: **Settings → Library → Streaming → Pair with a PC**, then type the PIN this PC shows.
+
+Closing the window leaves Scarlett Host running. Click its icon next to the clock (Windows may keep it behind the arrow
+there), or open the program again, to get the window back. The icon's menu, with a right-click, has everything too.
 
 A game installed on this PC now shows **Stream · <PC name>** on its page in Scarlett, and **Play on…** lists it.
 
 To wake a sleeping PC, turn on wake-on-LAN for its network adapter (Device Manager, and often in the BIOS). After waking,
 Windows may ask for its sign-in: the stream shows that screen, and the game starts behind it.
+
+## Updating
+
+**Check for updates** in the window opens the download page; the version you have is beside it. Download the new version
+and open it: it asks to take the running one's place. The handhelds stay paired. It is another
+file, so choose **Network → Allow** again if the window says so, and delete the old file.
+
+## If something doesn't work
+
+Look at the window first: every line but **Start with Windows** should be ready. Then:
+
+- **The handheld doesn't find the PC.** Both have to be on the same home network, and Windows has to count it as private.
+  A guest Wi-Fi keeps its devices apart.
+- **"No picture came".** Sunshine may still be starting: wait a minute and try again. If it goes on, **Network → Allow**
+  once more, and check that another security program doesn't block Sunshine.
+- **No sound, a black picture, or a slow one.** That is between Sunshine, the PC's graphics card and its sound device.
+  Sunshine's log says what it found: `C:\Program Files\Sunshine\config\sunshine.log`.
+- **The controller does nothing in games.** The **Controller** line says whether the driver is there. Restart the PC after
+  installing it.
+
+To report a problem, say what you did and what you saw, and add `host.log` (**Open the log** in the window), which has no
+PINs, tokens, passwords or network addresses in it, but the names of your handhelds and the games you started. Look through
+Sunshine's own log before you share it: it can have the names and addresses of your devices in it.
 
 ## What it opens on the network
 
@@ -42,44 +71,57 @@ Windows may ask for its sign-in: the stream shows that screen, and the game star
 |---|---|---|
 | UDP 47630 | Handhelds' search | the local network; answered with this PC's name, an ID, the port and the version |
 | TCP 47631 | Its API (HTTP) | the local network; without pairing only the same facts, and asking to pair |
-| TCP 47984, 47989, 48010, UDP 47998–48000 | Sunshine's own, the picture, sound and input | Moonlights paired with Sunshine |
+| TCP 47984, 47989, 48010, UDP 47998–48000 | Sunshine's own, the picture, sound and input | the local network, when Scarlett Host installed Sunshine; without pairing only who it is, and asking to pair |
 | TCP 47990 | Sunshine's web page | this PC only, when Scarlett Host installed Sunshine |
 
-It listens on IPv4 only, hangs up on any address that isn't a local one, and never answers a web page (a request with a
-browser's headers, or for a name rather than an address). Its firewall rules let in private networks and the local subnet
-only. When it installs Sunshine, it narrows Sunshine's own rules, which would let in every network, in the same way; a
+It listens on IPv4 only, hangs up on any address that isn't a local one, and refuses web pages: a request with a
+browser's headers, or for a name rather than an address. (A page could still have a picture point at it and learn that
+something answers there, but can't read what.) Its firewall rules let in private networks and the local subnet
+only. They are for its two ports, not for its file, so that an update keeps them; remove them with **Remove Scarlett
+Host…** when you stop using it. When it installs Sunshine, it narrows Sunshine's own rules, which would let in every network, in the same way; a
 Sunshine you installed keeps its own.
 
-It opens no connection to the internet, except to download Sunshine from GitHub when you choose to set it up. It opens no
+It opens no connection to the internet, except to download Sunshine from GitHub when you choose to set it up. It never looks
+for a newer version of itself: **Check for updates** opens its download page in your browser. It opens no
 port on your router; leave it that way.
 
 ## How it is kept safe
 
+**A paired handheld can use this PC as if it sat at it:** Moonlight shows the Desktop and plays its controller, touch and
+keyboard to it. Pair only handhelds you trust, and forget one you lose or give away.
+
 - **Pairing** uses CPace, a password-authenticated key exchange, on the PIN. What crosses the network says nothing about the
-  PIN: somebody who listens, or who stands between the two and pretends to be one of them, can test one PIN for each try
-  and nothing afterwards. A pairing has three tries and three minutes. There is one pairing at a time, an address can ask
+  PIN: somebody who listens learns nothing, and one who stands between the two and pretends to be each of them can test
+  one PIN on either side for each try, and nothing afterwards. A pairing has three tries and three minutes. There is one pairing at a time, an address can ask
   five times in ten minutes and the whole network ten times, and after nine wrong PINs in an hour nobody can pair until
-  the hour is over or you choose **Let handhelds pair again**. Closing the PIN's window refuses the pairing.
+  the hour is over or you choose **Allow again**. Closing the PIN's window refuses the pairing. The price of these limits:
+  a device on your network that keeps asking can keep new handhelds from pairing. Those already paired aren't affected.
 - **Requests** are signed with a token both sides made while pairing and never sent; each is taken once, while it is
   recent. The answers are signed too. They are not encrypted: somebody who listens on your network can see the names of
   your games and which one is started.
-- **Only games from this PC's own list are started**, by their key. No path, argument or command comes from the network.
+- **Its API starts only games from this PC's own list**, by their key. No path, argument or command comes from the network.
 - **Moonlight and Sunshine** pair with a PIN Scarlett makes and sends encrypted. Their own pairing, which Scarlett Host
   can't change, rests on four digits: pair at home, not on a network with strangers.
-- **Administrator rights** are asked for by the menu only (setting up Sunshine, the firewall), for one short script on the
-  command line. The installer is checked against its SHA-256 in a folder only administrators can write to, and that copy
-  is the one that runs.
+- **Administrator rights** are asked for only when you press a button for it (setting up or starting Sunshine, the firewall),
+  for one short script on the command line. The installer is checked against its SHA-256 in a folder only administrators can write to, and that copy
+  is the one that runs. Sunshine's first password is on that command line, which other programs on this PC can see, so
+  Scarlett Host replaces it as soon as Sunshine answers.
 - **Kept on this PC**, in `%LOCALAPPDATA%\ScarlettHost`: `host.json` (the tokens and Sunshine's login encrypted for your
-  Windows account) and `host.log` (no PINs, tokens, passwords or addresses).
+  Windows account) and `host.log` (no PINs, tokens, passwords or network addresses; your handhelds' names and which games were started
+  are in it).
 
-Forgetting a handheld in the menu ends all of it for that handheld, its Moonlight in Sunshine included. A stream that is
+Forgetting a handheld ends all of it for that handheld, its Moonlight in Sunshine included: at once when Sunshine answers,
+otherwise as soon as it does, and the window says when Sunshine no longer takes Scarlett Host's login. A stream that is
 running goes on until it is closed.
+
+**Found a security problem?** Please report it privately, under this repository's *Security → Report a vulnerability*, not
+in a public issue.
 
 ## Removing everything
 
-1. In its menu, choose **Remove Scarlett Host…**. It forgets the handhelds (in Sunshine too), turns off Start with
+1. In its window, choose **Remove Scarlett Host…**. It forgets the handhelds (in Sunshine too), turns off Start with
    Windows, takes its firewall rules away (administrator prompt), deletes `%LOCALAPPDATA%\ScarlettHost`, and quits.
-2. Delete `ScarlettHost-x64.exe`.
+2. Delete `ScarlettHost-x64.exe`, and `%TEMP%\.net\ScarlettHost`, where Windows' .NET unpacks a part of it.
 3. Uninstall **Sunshine**, and **ViGEmBus** if you installed it, in Windows' Settings → Apps, if you don't use them for
    anything else. Sunshine takes its own service and firewall rules with it.
 
@@ -114,7 +156,7 @@ dotnet publish src/ScarlettHost/ScarlettHost.csproj -c Release -r win-x64 -o pub
 ```
 
 `ScarlettHost.Core` has everything that isn't Windows' own (protocol, pairing, the HTTP server, discovery, the library
-readers) and is tested on any OS; `ScarlettHost` adds the tray, the PIN window, data protection, the registry and starting
+readers) and is tested on any OS; `ScarlettHost` adds the windows, the tray, data protection, the registry and starting
 games. A debug build started with `SCARLETTHOST_DEV` set to a folder runs on pretend games and a pretend Sunshine, and
 listens to this PC alone.
 
@@ -122,4 +164,5 @@ Every push builds both programs as downloads of the Actions run. Pushing a tag l
 
 ## License
 
-MIT, as Scarlett.
+MIT, as Scarlett. The program carries Microsoft's .NET in it: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), which also
+names the separate programs it works with.

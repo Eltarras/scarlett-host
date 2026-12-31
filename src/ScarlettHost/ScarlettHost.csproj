@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Scarlett Host: a tray app with no window of its own (a small one shows a pairing PIN). Builds on any OS
+  <!-- Scarlett Host: a window that says what is ready, a tray icon, and a small window for a pairing PIN. Builds on any OS
        (EnableWindowsTargeting) and runs on Windows 10 and 11. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -10,7 +10,12 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <RootNamespace>ScarlettHost</RootNamespace>
     <AssemblyName>ScarlettHost</AssemblyName>
-    <Version>0.1.0</Version>
+    <Version>0.1.2</Version>
+    <Product>Scarlett Host</Product>
+    <AssemblyTitle>Scarlett Host</AssemblyTitle>
+    <Company>Scarlett</Company>
+    <Copyright>MIT License</Copyright>
+    <ApplicationIcon>ScarlettHost.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
   <!-- Published for a runtime (dotnet publish -r win-x64), it is one file that needs nothing installed. -->
@@ -22,6 +27,7 @@
     <DebugType>embedded</DebugType>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="ScarlettHost.ico" LogicalName="ScarlettHost.ico" />
     <ProjectReference Include="../ScarlettHost.Core/ScarlettHost.Core.csproj" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.0" />
   </ItemGroup>

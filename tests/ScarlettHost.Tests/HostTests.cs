@@ -33,6 +33,7 @@ namespace ScarlettHost.Tests
         {
             public readonly List<string> Launched = new();
             public TaskCompletionSource<bool>? Starting;
+            public HostAnnouncement Who() => new() { Id = "host-1", Name = "Desk" };
             public HostAnnouncement Announce() => new() { Id = "host-1", Name = "Desk", Macs = { "AA-BB-CC-DD-EE-FF" }, Engine = "sunshine", EngineReady = true, ControllerReady = true };
             public IReadOnlyList<HostGame> Games() => new[] { new HostGame { Key = "steam:1030300", Name = "Silksong" } };
             public Task<bool> LaunchAsync(string key)
@@ -42,9 +43,11 @@ namespace ScarlettHost.Tests
             }
             public readonly List<string> EnginePins = new();
             public bool? EngineAnswer = true;
+            public Action? WhileEnginePairs;
             public Task<bool?> PairEngineAsync(IPAddress from, string pin, PairedClient client)
             {
                 EnginePins.Add($"{client.EngineName()}:{pin}");
+                WhileEnginePairs?.Invoke();
                 return Task.FromResult(EngineAnswer);
             }
         }
@@ -205,6 +208,8 @@ namespace ScarlettHost.Tests
                 pairing.Refuse(pairing.Start(Asks(Go), IPAddress.Parse($"192.168.2.{i + 1}")).Answer?.PairingId ?? "");
             }
             Assert.Equal(PairingManager.StartsInAll, pins.Count);
+            pairing.AllowAgain();
+            Assert.False(pairing.Paused);
         }
 
         [Fact]
@@ -298,6 +303,25 @@ namespace ScarlettHost.Tests
 
             now += TimeSpan.FromSeconds(10);
             Assert.Equal(Signed.WrongTime, new RequestGuard(state, () => now).Check(request).Result); // the PC restarted
+        }
+
+        [Fact]
+        public void AClockThatIsPutRightAfterTheHostStartedLocksNobodyOut()
+        {
+            var state = State();
+            state.Pair(Ally, "Ally", Token, DateTimeOffset.UnixEpoch);
+            var right = DateTimeOffset.FromUnixTimeSeconds(1_900_000_000);
+            var now = right + TimeSpan.FromHours(2); // as another system on the same PC may leave it
+            var running = TimeSpan.Zero;
+            var guard = new RequestGuard(state, () => now, () => running);
+            var early = SignedRequest(Ally, Token, right.ToUnixTimeSeconds(), nonce: "nonce-early");
+
+            running = TimeSpan.FromSeconds(30);
+            now = right + running;
+            Assert.Equal(Signed.Yes, guard.Check(SignedRequest(Ally, Token, now.ToUnixTimeSeconds())).Result);
+            Assert.Equal(Signed.Yes, guard.Check(early).Result);
+            Assert.Equal(Signed.No, guard.Check(early).Result);
+            Assert.Equal(Signed.WrongTime, guard.Check(SignedRequest(Ally, Token, right.ToUnixTimeSeconds() - 1, nonce: "nonce-before")).Result);
         }
 
         // ── The API ─────────────────────────────────────────────────────
@@ -530,7 +554,7 @@ namespace ScarlettHost.Tests
         [Fact]
         public async Task TheHostAnswersASearchWithWhoItIsAndNoMore()
         {
-            using var responder = new DiscoveryResponder(IPAddress.Loopback, 0, new FakePc().Announce);
+            using var responder = new DiscoveryResponder(IPAddress.Loopback, 0, new FakePc().Who);
             responder.Start();
             using var udp = new UdpClient(AddressFamily.InterNetwork);
             var to = new IPEndPoint(IPAddress.Loopback, responder.Port);
@@ -542,6 +566,66 @@ namespace ScarlettHost.Tests
             Assert.Equal(("host-1", "Desk", 0, null), (answer.Id, answer.Name, answer.Macs.Count, answer.Engine));
             Assert.Equal(0, udp.Available);
         }
+
+        [Fact]
+        public async Task AHandheldForgottenWhileItsMoonlightPairsLosesTheMoonlightToo()
+        {
+            var state = State();
+            state.SetSunshineLogin("scarletthost", "pw", "AB");
+            state.Pair(Ally, "Ally", Token, DateTimeOffset.UnixEpoch);
+            var pc = new FakePc();
+            // Forgotten here, and Sunshine, which has nothing of it yet, has said so; then it takes the PIN.
+            pc.WhileEnginePairs = () => { state.Forget(Ally); state.EngineForgot(PairedClient.EngineTag(Ally)); };
+            var api = new HostApi(pc, state, new PairingManager(state), new RequestGuard(state));
+            var body = JsonSerializer.SerializeToUtf8Bytes(new EnginePairRequest { SealedPin = HostProtocol.SealPin(Token, "0427") }, Json);
+            await api.HandleAsync(SignedRequest(Ally, Token, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), "POST", "/v1/engine/pair", body));
+            Assert.Equal(PairedClient.EngineTag(Ally), Assert.Single(state.EngineForgets));
+
+            // One that stays paired keeps it.
+            state.EngineForgot(PairedClient.EngineTag(Ally));
+            state.Pair(Ally, "Ally", Token, DateTimeOffset.UnixEpoch);
+            pc.WhileEnginePairs = null;
+            await api.HandleAsync(SignedRequest(Ally, Token, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), "POST", "/v1/engine/pair", body, "nonce-02"));
+            Assert.Empty(state.EngineForgets);
+        }
+
+        [Fact]
+        public async Task AStrangerWhoKeepsAskingDoesntFillTheLog()
+        {
+            var state = State();
+            var log = new List<string>();
+            var api = new HostApi(new FakePc(), state, new PairingManager(state), new RequestGuard(state), log.Add);
+            var body = JsonSerializer.SerializeToUtf8Bytes(Asks(Ally), Json);
+            for (int i = 0; i < 50; i++)
+                await api.HandleAsync(new HttpRequestData("POST", "/v1/pair/start", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Host"] = "192.168.1.2:47631", ["Content-Type"] = "application/json" }, body, Home));
+            Assert.Equal(PairingManager.StartsPerAddress + 1, log.Count);
+        }
+
+        [Fact]
+        public async Task ASearchThatGoesWrongDoesntEndTheAnswers()
+        {
+            int asked = 0;
+            var log = new List<string>();
+            using var responder = new DiscoveryResponder(IPAddress.Loopback, 0, () => ++asked == 1 ? throw new InvalidOperationException("192.168.1.9") : new FakePc().Who(), log.Add);
+            responder.Start();
+            using var udp = new UdpClient(AddressFamily.InterNetwork);
+            var to = new IPEndPoint(IPAddress.Loopback, responder.Port);
+            await udp.SendAsync(Encoding.ASCII.GetBytes(HostProtocol.Probe), to);
+            await udp.SendAsync(Encoding.ASCII.GetBytes(HostProtocol.Probe), to);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Assert.Equal("host-1", JsonSerializer.Deserialize<HostAnnouncement>((await udp.ReceiveAsync(cts.Token)).Buffer, Json)!.Id);
+            Assert.Equal(new[] { "search: InvalidOperationException" }, log);
+        }
+
+        [Theory]
+        [InlineData("0.1.2", "0.1.0", true)]
+        [InlineData("0.1.2+25c36b6", "0.1.1+4ad28b3", true)]
+        [InlineData("0.2", "0.1.9", true)]
+        [InlineData("0.1.2+a", "0.1.2+b", false)]
+        [InlineData("0.1.1", "0.1.2", false)]
+        [InlineData("0.1.2", null, false)]
+        [InlineData("0.1.2", "", false)]
+        public void ANewerScarlettHostTakesTheOlderOnesPlace(string mine, string? running, bool newer) => Assert.Equal(newer, Takeover.IsNewer(mine, running));
 
         // ── The library ─────────────────────────────────────────────────
 
