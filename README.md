@@ -24,13 +24,16 @@ streams the Desktop, where the game was just started.
    is signed with Scarlett's own certificate (`CN=ScarlettDev`), which Windows doesn't know, so it still warns the first
    time: **More info → Run anyway**.
    Its window opens, with a line for each of the next steps.
-2. **Streaming → Set up** downloads a pinned release of Sunshine, checks it, and installs it after Windows' administrator
-   prompt. Sunshine can take a minute to start. If it is here already, you sign in once with the login of its web page
+2. **Streaming → Set up** downloads pinned releases of Sunshine and of ViGEmBus, checks them, and installs both after one
+   administrator prompt of Windows. ViGEmBus is the driver Sunshine plays the handheld's controller to games through; one
+   that is here already is left alone. It is free and signed, but its maker has
+   [retired it](https://docs.nefarius.at/projects/ViGEm/End-of-Life/). Sunshine can take a minute to start. If it is here
+   already, you sign in once with the login of its web page
    instead, or have Scarlett Host give it a new one if you don't know it.
 3. **Network → Allow** lets handhelds through Windows Firewall (administrator prompt). Until then it doesn't listen at all. The rules are for networks Windows
    counts as *private*. If the line then says this network is public, open the setting from there and change it to private.
-4. **Controller → Get it…** Sunshine needs a driver to play the handheld's controller to games, and no longer brings one.
-   Install ViGEmBus from the page that opens, and restart the PC.
+4. **Controller** has a button only when this PC has Sunshine but no driver, as after an earlier version: **Install** gets
+   ViGEmBus the same way. It works at once; if Windows wants a restart first, the line says so.
 5. **Start with Windows → Turn on** if the PC should always be ready. It then starts without its window.
 6. On the handheld, in Scarlett: **Settings → Library → Streaming → Pair with a PC**, then type the PIN this PC shows.
 
@@ -58,8 +61,8 @@ Look at the window first: every line but **Start with Windows** should be ready.
   once more, and check that another security program doesn't block Sunshine.
 - **No sound, a black picture, or a slow one.** That is between Sunshine, the PC's graphics card and its sound device.
   Sunshine's log says what it found: `C:\Program Files\Sunshine\config\sunshine.log`.
-- **The controller does nothing in games.** The **Controller** line says whether the driver is there. Restart the PC after
-  installing it.
+- **The controller does nothing in games.** The **Controller** line says whether the driver is there and runs. If it does and
+  the game still sees nothing, restart the PC once.
 
 To report a problem, say what you did and what you saw, and add `host.log` (**Open the log** in the window), which has no
 PINs, tokens, passwords or network addresses in it, but the names of your handhelds and the games you started. Look through
@@ -102,9 +105,9 @@ keyboard to it. Pair only handhelds you trust, and forget one you lose or give a
 - **Its API starts only games from this PC's own list**, by their key. No path, argument or command comes from the network.
 - **Moonlight and Sunshine** pair with a PIN Scarlett makes and sends encrypted. Their own pairing, which Scarlett Host
   can't change, rests on four digits: pair at home, not on a network with strangers.
-- **Administrator rights** are asked for only when you press a button for it (setting up or starting Sunshine, the firewall),
-  for one short script on the command line. The installer is checked against its SHA-256 in a folder only administrators can write to, and that copy
-  is the one that runs. Sunshine's first password is on that command line, which other programs on this PC can see, so
+- **Administrator rights** are asked for only when you press a button for it (setting up or starting Sunshine, the controller driver, the firewall),
+  for one short script on the command line. Each installer is checked against its SHA-256 (the driver's signature too) in a folder only administrators can write to, and that
+  copy is the one that runs. Sunshine's first password is on that command line, which other programs on this PC can see, so
   Scarlett Host replaces it as soon as Sunshine answers.
 - **Kept on this PC**, in `%LOCALAPPDATA%\ScarlettHost`: `host.json` (the tokens and Sunshine's login encrypted for your
   Windows account) and `host.log` (no PINs, tokens, passwords or network addresses; your handhelds' names and which games were started
@@ -122,8 +125,8 @@ in a public issue.
 1. In its window, choose **Remove Scarlett Host…**. It forgets the handhelds (in Sunshine too), turns off Start with
    Windows, takes its firewall rules away (administrator prompt), deletes `%LOCALAPPDATA%\ScarlettHost`, and quits.
 2. Delete `ScarlettHost-x64.exe`, and `%TEMP%\.net\ScarlettHost`, where Windows' .NET unpacks a part of it.
-3. Uninstall **Sunshine**, and **ViGEmBus** if you installed it, in Windows' Settings → Apps, if you don't use them for
-   anything else. Sunshine takes its own service and firewall rules with it.
+3. Uninstall **Sunshine** and **ViGEm Bus Driver** in Windows' Settings → Apps, if you don't use them for anything else:
+   other programs that make virtual controllers, such as DS4Windows, use that driver too. Sunshine takes its own service and firewall rules with it.
 
 By hand instead: quit it; delete the value `ScarlettHost` under
 `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`; delete the rules named *Scarlett Host* in Windows
@@ -134,9 +137,9 @@ Scarlett doesn't look for one.
 
 ## The protocol
 
-`HostProtocol.cs`, `PinExchange.cs` and `PlayRoutes.cs` in `src/ScarlettHost.Core/Protocol` are shared word for word with
-Scarlett (`Scarlett/Services/Streaming/Core`), and so are their tests with fixed vectors (`ProtocolTests.cs`): a change
-made on one side only fails the other's tests.
+`HostProtocol.cs`, `PinExchange.cs` and `PlayRoutes.cs` in `src/ScarlettHost.Core/Protocol` are shared with Scarlett
+(`Scarlett/Services/Streaming/Core`; its `PlayRoutes.cs` knows one more case), and so are their tests with fixed vectors
+(`ProtocolTests.cs`): a change made on one side only fails the other's tests.
 
 | Endpoint | Who | Does |
 |---|---|---|

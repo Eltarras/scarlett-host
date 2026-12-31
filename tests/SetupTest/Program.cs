@@ -19,7 +19,7 @@ using System.Threading.Tasks;
 namespace SetupTest
 {
     /// <summary>
-    /// The whole way on a clean Windows, with the real program, the real Sunshine and the real Moonlight: Set up, Allow, pair,
+    /// The whole way on a clean Windows, with the real program, the real Sunshine, the real controller driver and the real Moonlight: Set up, Allow, pair,
     /// start a game, restart, forget, remove, uninstall. It installs a service, writes firewall rules and takes them away, so it
     /// runs on GitHub's throwaway machines only, where nobody has to approve an administrator prompt. It says nothing about
     /// the picture, which such a machine has no graphics card for.
@@ -71,6 +71,7 @@ namespace SetupTest
             ui.Start();
             if (!Check("its window opens", ui.Until("Not ready yet", 60))) return;
             Check("it asks for Sunshine and the firewall", ui.Shows("Streaming: Set up") && ui.Shows("Network: Allow"));
+            Check("it says that the controller driver comes along", ui.Shows("and ViGEmBus, a driver") && !ui.Shows("Controller: Install") && !File.Exists(Driver));
             Check("it doesn't listen yet", !Listens(HostProtocol.ApiPort));
 
             Console.WriteLine("\nStreaming: Set up");
@@ -83,9 +84,11 @@ namespace SetupTest
                 && Run("sc.exe", $"qc {SunshineRelease.ServiceName}").Text.Contains("AUTO_START"));
             var conf = File.ReadAllText(Path.Combine(Sunshine, "config", "sunshine.conf"));
             Check("its web page is for this PC only, and the free driver is chosen", conf.Contains("origin_web_ui_allowed = pc") && conf.Contains("gamepad_driver = vigembus"), conf.Trim().ReplaceLineEndings(" | "));
+            DriverWorks(ui);
+            Check("Sunshine sees it", ui.Until(() => Log().Contains("Sunshine sees the controller driver 1."), 20), Log().Split('\n').LastOrDefault(l => l.Contains("controller driver", StringComparison.Ordinal))?.Trim() ?? "");
             var its = Rules("Sunshine");
             Check("its firewall rules are for private networks and the local subnet", its.Count > 0 && its.All(r => r is { Profiles: FirewallRule.Private, From: "LocalSubnet" }), Said(its));
-            Check("the installer is gone", !Directory.EnumerateDirectories(Files, "ScarlettHost-*").Any() && !Directory.EnumerateFiles(State, "*.msi").Any());
+            Check("the installers are gone", InstallersGone());
             var kept = File.ReadAllText(Path.Combine(State, "host.json"));
             Check("no first login is left", !kept.Contains("\"SunshineProtectedFirst\":\"", StringComparison.OrdinalIgnoreCase));
 
@@ -140,6 +143,19 @@ namespace SetupTest
             Run("net.exe", $"stop {SunshineRelease.ServiceName}");
             Check("the window says so, and starts it", ui.Press("Streaming: Start it", 60) && ui.Until("Sunshine is set up and running.", 120));
 
+            Console.WriteLine("\nSunshine without the controller driver, as 0.1.2 left it");
+            Uninstall("ViGEm Bus Driver", Driver);
+            // What was changed on the way is no installer: refused, and Sunshine isn't touched.
+            var changed = Path.Combine(Work, "changed.exe");
+            File.WriteAllText(changed, "not it");
+            Check("a changed installer is refused", Script(ElevatedScripts.InstallDriver(changed)) == 100 * ElevatedScripts.DriverNotGenuine && !File.Exists(Driver) && InstallersGone());
+            int before = SunshineId();
+            Check("the window offers it by itself", ui.Press("Controller: Install", 60));
+            Check("it is installed", ui.Until("The controller driver is installed.", 180));
+            DriverWorks(ui);
+            Check("Sunshine went on, and sees it", before != 0 && SunshineId() == before && ui.Until(() => Log().Split("Sunshine sees the controller driver 1.").Length == 3, 20));
+            Check("the installer is gone", InstallersGone());
+
             Console.WriteLine("\nRemove Scarlett Host…");
             // Its window may just be drawn anew after Sunshine came back, and the press then goes to a link that is gone.
             bool pressed = ui.Press("Remove Scarlett Host…") && ui.Press("Yes", 8);
@@ -148,32 +164,92 @@ namespace SetupTest
             if (!Check("it ends", ui.Until(() => ui.Running.Length == 0, 90))) Console.WriteLine("     " + string.Join("\n     ", ui.Names()));
             Check("its rules are gone", Rules(ElevatedScripts.FirewallRule).Count == 0);
             Check("its folder and Start with Windows are gone", !Directory.Exists(State) && RunValue() == null);
+            Check("the controller driver stays", File.Exists(Driver));
             Check("Sunshine stays, and has forgotten the handheld's Moonlight", File.Exists(program) && !Paired(moonlight!));
 
             Console.WriteLine("\nSunshine uninstalled, as Windows' Settings does");
-            Uninstall(program);
+            Uninstall("Sunshine", program);
 
             // It leaves its configuration, its old login among it, which the next one finds.
             Console.WriteLine("\nSet up again, over what the first one left");
+            var kind = File.GetCreationTimeUtc(Driver);
             ui.Start();
-            Check("a clean start", ui.Until("Streaming: Set up", 60));
+            Check("a clean start, which doesn't speak of the driver that is here", ui.Until("Streaming: Set up", 60) && !ui.Shows("ViGEmBus") && ui.Shows("The controller driver is installed."));
             Check("Sunshine is set up and running", ui.Press("Streaming: Set up") && ui.Until("Sunshine is set up and running.", 420));
+            Check("the driver that was here was left alone", File.GetCreationTimeUtc(Driver) == kind && !Log().Contains("the controller driver is installed"));
             Check("the Moonlight from before isn't paired", !Paired(moonlight!));
             Check("removed again", ui.Press("Remove Scarlett Host…") && ui.Press("Yes") && ui.Until(() => ui.Running.Length == 0, 90) && !Directory.Exists(State));
-            Uninstall(program);
+            Uninstall("Sunshine", program);
+            Uninstall("ViGEm Bus Driver", Driver);
+
+            Console.WriteLine("\nOnly the driver fails");
+            var msi = Path.Combine(Work, "sunshine.msi");
+            using (var http = new HttpClient()) File.WriteAllBytes(msi, await http.GetByteArrayAsync(SunshineRelease.InstallerUrl(Arm)));
+            int exit = Script(ElevatedScripts.InstallSunshine(msi, SunshineRelease.Sha256(Arm), SunshineRelease.User, SunshineRelease.NewPassword(), changed));
+            Check("Sunshine is set up all the same", ElevatedScripts.Read(exit) == (0, ElevatedScripts.DriverNotGenuine) && File.Exists(program) && !File.Exists(Driver)
+                && Run("sc.exe", $"query {SunshineRelease.ServiceName}").Text.Contains("RUNNING"), $"exit {exit}");
+            Uninstall("Sunshine", program);
         }
 
-        private static void Uninstall(string program)
+        // ── The controller driver ───────────────────────────────────────
+
+        private static readonly string Driver = Path.Combine(Environment.SystemDirectory, ControllerDriver.DriverFile);
+
+        private static void DriverWorks(HostUi ui)
         {
-            var product = ProductCode();
-            Check("Windows lists it, and it uninstalls", product != null && Run("msiexec.exe", $"/x {product} /qn /norestart").Exit is 0 or 3010, product ?? "");
+            Check("the controller driver runs, without a restart", File.Exists(Driver) && Run("sc.exe", "query ViGEmBus").Text.Contains("RUNNING") && ui.Shows("The controller driver is installed."),
+                File.Exists(Driver) ? FileVersionInfo.GetVersionInfo(Driver).FileVersion ?? "" : "");
+            if (Arm)
+            {
+                Console.WriteLine("     (no controller plugged into it: its client has no ARM version)");
+                return;
+            }
+            // As Sunshine does when a handheld's controller comes.
+            using var bus = new Nefarius.ViGEm.Client.ViGEmClient();
+            var pad = bus.CreateXbox360Controller();
+            int none = Pads();
+            pad.Connect();
+            bool came = ui.Until(() => Pads() == none + 1, 20);
+            pad.Disconnect();
+            Check("games see a controller that is plugged into it, and see it go", came && ui.Until(() => Pads() == none, 20), $"{none} before");
+        }
+
+        /// <summary>How many controllers a game finds.</summary>
+        private static int Pads() => Enumerable.Range(0, 4).Count(i => XInputGetState(i, out _) == 0);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PadState { public uint Packet; public ulong Buttons; public uint Sticks; }
+
+        [DllImport("xinput1_4.dll")]
+        private static extern uint XInputGetState(int index, out PadState state);
+
+        private static bool InstallersGone() => !Directory.EnumerateDirectories(Files, "ScarlettHost-*").Any()
+            && (!Directory.Exists(State) || !Directory.EnumerateFiles(State).Any(f => f.EndsWith(".msi") || f.EndsWith(".exe")));
+
+        private static string Log() => Path.Combine(State, "host.log") is var log && File.Exists(log) ? ReadShared(log) : "";
+
+        private static int SunshineId()
+        {
+            var found = Process.GetProcessesByName("sunshine");
+            int id = found.Length > 0 ? found[0].Id : 0;
+            foreach (var p in found) p.Dispose();
+            return id;
+        }
+
+        /// <summary>One of the scripts, as Scarlett Host runs it; here nobody has to approve it.</summary>
+        private static int Script(string arguments) => Run(@"WindowsPowerShell\v1.0\powershell.exe", arguments).Exit;
+
+        private static void Uninstall(string name, string program)
+        {
+            var product = ProductCode(name);
+            Check($"Windows lists {name}, and it uninstalls", product != null && Run("msiexec.exe", $"/x {product} /qn /norestart").Exit is 0 or 3010, product ?? "");
             string Left() => string.Join(", ", new[]
             {
-                Run("sc.exe", $"query {SunshineRelease.ServiceName}").Exit == 0 ? "the service" : null, File.Exists(program) ? "the program" : null, Rules("Sunshine").Count > 0 ? "firewall rules" : null,
+                name == "Sunshine" && Run("sc.exe", $"query {SunshineRelease.ServiceName}").Exit == 0 ? "the service" : null, File.Exists(program) ? "the program" : null, Rules(name).Count > 0 ? "firewall rules" : null,
             }.Where(l => l != null));
             var first = Left();
             for (int i = 0; i < 30 && Left() != ""; i++) Thread.Sleep(1000);
-            Check("its service, program and rules are gone", Left() == "", $"left at once: {(first == "" ? "nothing" : first)}; after a wait: {(Left() == "" ? "nothing" : Left())}");
+            Check("nothing of it is left", Left() == "", $"left at once: {(first == "" ? "nothing" : first)}; after a wait: {(Left() == "" ? "nothing" : Left())}");
         }
 
         // ── What a player's PC has ──────────────────────────────────────
@@ -316,13 +392,13 @@ namespace SetupTest
             return key?.GetValue("ScarlettHost") as string;
         }
 
-        private static string? ProductCode()
+        private static string? ProductCode(string name)
         {
             using var products = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64).OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall")!;
             return products.GetSubKeyNames().Where(n => n.StartsWith('{')).FirstOrDefault(n =>
             {
                 using var product = products.OpenSubKey(n);
-                return product?.GetValue("DisplayName") as string == "Sunshine";
+                return product?.GetValue("DisplayName") as string == name;
             });
         }
 

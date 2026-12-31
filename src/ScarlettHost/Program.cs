@@ -169,7 +169,7 @@ namespace ScarlettHost
         private PinForm? _pin;
         private HostFacts _facts = new();
         private DateTime _rulesAt = DateTime.MinValue;
-        private string? _logged, _listenProblem, _streamingBusy, _streamingProblem, _networkBusy, _networkProblem;
+        private string? _logged, _listenProblem, _streamingBusy, _streamingProblem, _networkBusy, _networkProblem, _controllerBusy, _controllerProblem;
         private bool _looking, _lookAgain, _forgetting, _finished, _removing;
         /// <summary>The firewall took the rules just now, whatever reading them says.</summary>
         private bool _justAllowed;
@@ -333,12 +333,13 @@ namespace ScarlettHost
                             SunshineInstalled = WindowsPc.SunshinePath() != null, SunshineSignedIn = _state.SunshineReady, SunshineUnfinished = _state.FirstLogin() != null,
                             SunshineRefuses = rules ? await _pc.SunshineRefusesAsync() : before.SunshineRefuses, SunshineStarting = starting, SunshineRuns = answers,
                             Allowed = rules ? WindowsPc.AllowedOnNetwork(port) : before.Allowed, PublicNetwork = WindowsPc.OnPublicNetwork(),
-                            ControllerReady = _pc.ControllerReady, StartsWithWindows = StartsWithWindows(),
+                            ControllerReady = _pc.ControllerReady, ControllerWaits = !_pc.ControllerReady && WindowsPc.DriverInstalled, StartsWithWindows = StartsWithWindows(),
                         };
                     });
                     if (_removing) return;
                     if (facts.StreamingReady) _streamingProblem = null;
                     if (facts.Allowed == true) _networkProblem = null;
+                    if (facts.ControllerReady) _controllerProblem = null;
                     _facts = facts;
                     if (_server == null && (_justAllowed || facts.Allowed != false)) Listen();
                     Draw();
@@ -359,7 +360,7 @@ namespace ScarlettHost
             _facts = _facts with
             {
                 ListenProblem = _listenProblem, StreamingBusy = _streamingBusy, StreamingProblem = _streamingProblem, NetworkBusy = _networkBusy,
-                NetworkProblem = _networkProblem, Handhelds = _state.Clients.Count,
+                NetworkProblem = _networkProblem, ControllerBusy = _controllerBusy, ControllerProblem = _controllerProblem, Handhelds = _state.Clients.Count,
             };
             _window?.Render(new HostView(_state.Name, HostChecks.Headline(_facts), HostChecks.For(_facts), _state.Clients, _pairing.Paused));
         }
@@ -373,10 +374,7 @@ namespace ScarlettHost
                 case HostAction.StartStreaming: StartStreaming(); break;
                 case HostAction.AllowOnNetwork: AllowOnNetwork(); break;
                 case HostAction.NetworkSettings: Open("ms-settings:network"); break;
-                case HostAction.GetControllerDriver:
-                    if (Ask("Sunshine needs a driver to play the handheld's controller to the games on this PC, and doesn't bring one. ViGEmBus is free and signed, but no longer developed.\n\n"
-                        + "Open its download page? Install it, then restart this PC.")) Open("https://github.com/nefarius/ViGEmBus/releases/latest");
-                    break;
+                case HostAction.InstallController: InstallController(); break;
                 case HostAction.StartWithWindows or HostAction.DontStartWithWindows:
                     SetStartWithWindows(action == HostAction.StartWithWindows);
                     Look();
@@ -422,7 +420,8 @@ namespace ScarlettHost
                 CheckState.Good => "Streaming: Sunshine is set up",
                 _ => streaming.Action == HostAction.StartStreaming ? "Start Sunshine…" : "Set up streaming (Sunshine)…",
             }, null, (_, _) => Do(streaming.Action)) { Enabled = streaming.Action != HostAction.None });
-            if (!_pc.ControllerReady) menu.Items.Add("Get the controller driver (ViGEmBus)…", null, (_, _) => Do(HostAction.GetControllerDriver));
+            if (HostChecks.For(_facts).Any(c => c.Action == HostAction.InstallController))
+                menu.Items.Add(new ToolStripMenuItem("Install the controller driver (ViGEmBus)…", null, (_, _) => Do(HostAction.InstallController)) { Enabled = _streamingBusy == null });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Start with Windows", null, (_, _) => { SetStartWithWindows(!StartsWithWindows()); Look(); }) { Checked = StartsWithWindows() });
             menu.Items.Add(new ToolStripMenuItem("Allow on the network (firewall)…", null, (_, _) => Do(HostAction.AllowOnNetwork)) { Enabled = _networkBusy == null });
@@ -459,16 +458,41 @@ namespace ScarlettHost
             {
                 outcome = await SunshineSetup.RunAsync(_state, _pc, Folder, Owner, say => _ui.Post(_ => { if (_streamingBusy != null) { _streamingBusy = say; Draw(); } }, null), Log, onlyFinish);
                 await _pc.LookForPadsAsync();
+                if (outcome.Ready && !onlyFinish) await _pc.LogDriverAsync();
             }
             finally
             {
                 _streamingBusy = null;
                 _streamingProblem = outcome.Why;
+                _controllerProblem = outcome.Driver ?? _controllerProblem;
                 _rulesAt = DateTime.MinValue;
                 Look();
             }
-            if (outcome.Ready) Say("Streaming is set up. Click here to see what else is needed.", ToolTipIcon.Info);
+            if (outcome is { Ready: true, Driver: { } driver }) Say("Streaming is set up, but not the controller. " + driver, ToolTipIcon.Warning);
+            else if (outcome.Ready) Say("Streaming is set up. Click here to see what else is needed.", ToolTipIcon.Info);
             else if (outcome.Why != null) Say(outcome.Why, ToolTipIcon.Warning);
+        }
+
+        /// <summary>Installs the controller driver on its own: Sunshine was here before, or the driver didn't make it the first time.</summary>
+        private async void InstallController()
+        {
+            if (_controllerBusy != null || _streamingBusy != null) return;
+            _controllerProblem = null;
+            _controllerBusy = "Setting up…";
+            Draw();
+            string? why = null;
+            try
+            {
+                why = await SunshineSetup.InstallDriverAsync(Folder, say => _ui.Post(_ => { if (_controllerBusy != null) { _controllerBusy = say; Draw(); } }, null), Log);
+                if (why == null) await _pc.LogDriverAsync();
+            }
+            finally
+            {
+                _controllerBusy = null;
+                _controllerProblem = why;
+                Look();
+            }
+            Say(why ?? "The controller driver is installed.", why == null ? ToolTipIcon.Info : ToolTipIcon.Warning);
         }
 
         private async void StartStreaming()
@@ -513,7 +537,7 @@ namespace ScarlettHost
         private async void RemoveAll()
         {
             if (_removing || !Ask("Remove Scarlett Host from this PC? Paired handhelds are forgotten, and its firewall rules (administrator approval), its settings and its log go.\n\n"
-                + "Sunshine stays: uninstall it in Windows' Settings → Apps if you don't use it. Then delete the program.")) return;
+                + "Sunshine and the controller driver stay: uninstall them (Sunshine, ViGEm Bus Driver) in Windows' Settings → Apps if you don't use them. Then delete the program.")) return;
             _removing = true;
             bool gone = false;
             try { gone = await TakeAwayAsync(); }

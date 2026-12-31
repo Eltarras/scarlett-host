@@ -24,7 +24,7 @@ namespace ScarlettHost.Tests
             public int PollsBeforePending = 2;
             public string Pending = """{"pairings":[{"id":"0123456789abcdef0123456789abcdef","name":"","address":"::ffff:192.168.1.40"}]}""";
             public string Clients = """{"named_certs":[],"status":true}""";
-            public string Status = "true";
+            public string Status = "true", VirtualInput = "{}";
             public readonly List<string> Posted = new();
             private int _polls;
 
@@ -36,6 +36,7 @@ namespace ScarlettHost.Tests
                 {
                     "/api/pin" => Json(++_polls > PollsBeforePending ? Pending : """{"pairings":[]}"""),
                     "/api/clients/list" => Json(Clients),
+                    "/api/virtual-input/status" => Json(VirtualInput),
                     _ => new HttpResponseMessage(HttpStatusCode.NotFound),
                 };
                 Posted.Add(path + " " + await request.Content!.ReadAsStringAsync(ct));
@@ -209,7 +210,7 @@ namespace ScarlettHost.Tests
         {
             var script = ElevatedScripts.InstallSunshine(@"C:\Users\O'Neil\AppData\Local\ScarlettHost\s.msi", SunshineRelease.Sha256(false), SunshineRelease.User, SunshineRelease.NewPassword());
 
-            int copy = script.IndexOf(@"Copy('C:\Users\O''Neil\AppData\Local\ScarlettHost\s.msi', $msi)", StringComparison.Ordinal), check = script.IndexOf("ComputeHash", StringComparison.Ordinal),
+            int copy = script.IndexOf(@"Copy('C:\Users\O''Neil\AppData\Local\ScarlettHost\s.msi', $msi)", StringComparison.Ordinal), check = script.IndexOf("(Hash $msi)", StringComparison.Ordinal),
                 compare = script.IndexOf(SunshineRelease.Sha256(false).ToUpperInvariant(), StringComparison.Ordinal), run = script.IndexOf("msiexec.exe", StringComparison.Ordinal);
             Assert.True(copy > 0 && copy < check && check < compare && compare < run);
             Assert.Equal(1, script.Split("O''Neil").Length - 1); // the player's own file is only ever copied from
@@ -217,6 +218,49 @@ namespace ScarlettHost.Tests
             Assert.Contains("remoteip=localsubnet", script);
             Assert.Equal(2, script.Count(c => c == '"')); // the one pair around it
             Assert.Contains("'origin_web_ui_allowed = pc'", script);
+        }
+
+        [Fact]
+        public void TheDriverIsCheckedInAFolderOfItsOwnBeforeItUnpacksThere()
+        {
+            const string file = @"C:\Users\O'Neil\AppData\Local\ScarlettHost\v.exe";
+            var alone = ElevatedScripts.InstallDriver(file);
+            var both = ElevatedScripts.InstallSunshine("s.msi", SunshineRelease.Sha256(false), SunshineRelease.User, SunshineRelease.NewPassword(), file);
+            foreach (var script in new[] { alone, both })
+            {
+                int At(string text) => script.IndexOf(text, StringComparison.Ordinal);
+                int here = At("if (-not [IO.File]::Exists($sysfile))"), copy = At(@"Copy('C:\Users\O''Neil\AppData\Local\ScarlettHost\v.exe', $exe)"), hash = At("(Hash $exe) -eq '" + ControllerDriver.Sha256.ToUpperInvariant()),
+                    signature = At("Get-AuthenticodeSignature"), unpack = At("/extract:"), run = script.LastIndexOf("msiexec.exe", StringComparison.Ordinal);
+                Assert.True(here > 0 && here < copy && copy < hash && hash < signature && signature < unpack && unpack < run);
+                Assert.Equal(1, script.Split("O''Neil").Length - 1);
+                Assert.Equal(2, script.Count(c => c == '"'));
+                Assert.EndsWith("exit ($code + 100 * $drv)\"", script);
+                Assert.True(script.Length < 8000, $"{script.Length}"); // well under what Windows takes
+            }
+            Assert.DoesNotContain("Sunshine", alone);
+            // Before Sunshine starts, and not at all without a downloaded one.
+            Assert.True(both.IndexOf("/extract:", StringComparison.Ordinal) < both.IndexOf("'start SunshineService'", StringComparison.Ordinal));
+            Assert.DoesNotContain("ViGEmBus.exe", ElevatedScripts.InstallSunshine("s.msi", SunshineRelease.Sha256(false), "user", "pw"));
+        }
+
+        [Theory]
+        [InlineData(0, 0, 0)]
+        [InlineData(ElevatedScripts.ServiceExit, ElevatedScripts.ServiceExit, 0)]
+        [InlineData(100, 0, ElevatedScripts.DriverNotGenuine)]
+        [InlineData(294, ElevatedScripts.ServiceExit, ElevatedScripts.DriverFailed)]
+        [InlineData(1, 1, 0)] // PowerShell's own, when the script fails
+        [InlineData(-1073741510, -1073741510, 0)]
+        public void OneExitCodeSaysHowBothWent(int exit, int sunshine, int driver) => Assert.Equal((sunshine, driver), ElevatedScripts.Read(exit));
+
+        [Theory]
+        [InlineData("""{"vigembus":{"installed":true,"version":"1.21.442.0","version_compatible":true}}""", "Sunshine sees the controller driver 1.21.442.0")]
+        [InlineData("""{"vigembus":{"installed":true,"version":"1.16.116.0","version_compatible":false}}""", "Sunshine sees the controller driver 1.16.116.0, which is too old for it")]
+        [InlineData("""{"vigembus":{"installed":false,"version":""}}""", "Sunshine doesn't see the controller driver")]
+        [InlineData("""{"virtualhid":{}}""", "Sunshine doesn't say whether it sees the controller driver")]
+        public async Task SunshineSaysWhetherItSeesTheDriver(string status, string said)
+        {
+            using var sunshine = new SunshineClient(new FakeSunshine { VirtualInput = status }, "scarletthost", "pw");
+            Assert.Equal(said, await sunshine.SeesDriverAsync(CancellationToken.None));
         }
 
         [Fact]

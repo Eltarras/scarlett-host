@@ -61,7 +61,17 @@ namespace ScarlettHost
         /// Sunshine can play a controller to games here: with ViGEmBus, a driver of its own that Sunshine no longer brings, or
         /// with the paid one Sunshine offers in its place.
         /// </summary>
-        public bool ControllerReady => _ownPads || File.Exists(Path.Combine(Environment.SystemDirectory, "drivers", "ViGEmBus.sys"));
+        public bool ControllerReady => _ownPads || (DriverInstalled && DriverRuns());
+
+        /// <summary>ViGEmBus is on this PC, whether it runs or not.</summary>
+        public static bool DriverInstalled => File.Exists(Path.Combine(Environment.SystemDirectory, ControllerDriver.DriverFile));
+
+        /// <summary>ViGEmBus runs: its device is there, which is what Sunshine looks for whenever a handheld's controller comes.</summary>
+        private static bool DriverRuns()
+        {
+            var bus = new Guid("96E42B22-F5E9-42F8-B043-ED0F932F014F");
+            return CM_Get_Device_Interface_List_Size(out uint length, ref bus, null, 0) != 0 || length > 1; // an empty list has only its end
+        }
 
         private volatile bool _ownPads;
 
@@ -74,6 +84,16 @@ namespace ScarlettHost
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try { _ownPads = await sunshine.HasOwnPadsAsync(cts.Token); }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException) { }
+        }
+
+        /// <summary>Notes whether Sunshine sees the driver, after one was installed.</summary>
+        public async Task LogDriverAsync()
+        {
+            using var sunshine = Sunshine();
+            if (sunshine == null) return;
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try { _log(await sunshine.SeesDriverAsync(cts.Token)); }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException) { _log($"Sunshine and the controller driver: {ex.GetType().Name}"); }
         }
 
         // ── Sunshine ────────────────────────────────────────────────────
@@ -282,6 +302,9 @@ namespace ScarlettHost
 
         [DllImport("kernel32.dll")]
         private static extern uint SetThreadExecutionState(uint flags);
+
+        [DllImport("cfgmgr32.dll", EntryPoint = "CM_Get_Device_Interface_List_SizeW", CharSet = CharSet.Unicode)]
+        private static extern uint CM_Get_Device_Interface_List_Size(out uint length, ref Guid kind, string? device, uint flags);
     }
 
     /// <summary>

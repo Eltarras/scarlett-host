@@ -1,4 +1,4 @@
-# The whole way on a clean x64 Windows (tests/SetupTest): the real program sets up the real Sunshine, lets handhelds through the
+# The whole way on a clean Windows, x64 and ARM (tests/SetupTest): the real program sets up the real Sunshine and controller driver, lets handhelds through the
 # firewall, pairs, starts a game, and takes everything away again. No picture: these machines have no graphics card.
 name: Setup test
 
@@ -15,15 +15,21 @@ permissions:
   contents: read
 
 jobs:
-  x64:
-    runs-on: windows-latest
-    timeout-minutes: 20
+  whole:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, runtime: win-x64 }
+          - { os: windows-11-arm, runtime: win-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 9.0.x
-      - run: dotnet publish src/ScarlettHost/ScarlettHost.csproj --configuration Release --runtime win-x64 --output publish
+      - run: dotnet publish src/ScarlettHost/ScarlettHost.csproj --configuration Release --runtime ${{ matrix.runtime }} --output publish
       - run: dotnet build tests/SetupTest/SetupTest.csproj --configuration Release --output setup-test
       # The machine has it off or on as GitHub likes; a player's PC has it on.
       - run: Set-NetFirewallProfile -All -Enabled True

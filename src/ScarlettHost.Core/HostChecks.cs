@@ -10,7 +10,7 @@ namespace ScarlettHost
     /// <summary>What a line's button does. The notification area's menu offers the same ones.</summary>
     public enum HostAction
     {
-        None, SetUpStreaming, StartStreaming, AllowOnNetwork, NetworkSettings, GetControllerDriver, StartWithWindows, DontStartWithWindows,
+        None, SetUpStreaming, StartStreaming, AllowOnNetwork, NetworkSettings, InstallController, StartWithWindows, DontStartWithWindows,
     }
 
     /// <summary>One line of the window: what it is about, how it stands in plain words, and at most one button.</summary>
@@ -42,6 +42,10 @@ namespace ScarlettHost
         public string? NetworkProblem { get; init; }
 
         public bool ControllerReady { get; init; }
+        /// <summary>The driver's file is here, but it doesn't run.</summary>
+        public bool ControllerWaits { get; init; }
+        public string? ControllerBusy { get; init; }
+        public string? ControllerProblem { get; init; }
         public bool StartsWithWindows { get; init; }
         public int Handhelds { get; init; }
 
@@ -51,7 +55,7 @@ namespace ScarlettHost
         public string ForTheLog() => string.Join("; ",
             "Sunshine " + (!SunshineInstalled ? "isn't installed" : !SunshineSignedIn ? "has no login here" : SunshineRuns && SunshineRefuses ? "doesn't take the login" : SunshineRuns ? "answers" : SunshineStarting ? "is starting" : "isn't running"),
             "firewall " + (Allowed switch { true => "lets handhelds in", false => "keeps handhelds out", null => "not read" }),
-            PublicNetwork ? "public network" : "private network", ControllerReady ? "controller driver" : "no controller driver", $"{Handhelds} paired");
+            PublicNetwork ? "public network" : "private network", ControllerReady ? "controller driver" : ControllerWaits ? "controller driver doesn't run" : "no controller driver", $"{Handhelds} paired");
     }
 
     /// <summary>What the window says: a line for each thing streaming needs on this PC, and one sentence over them.</summary>
@@ -71,7 +75,9 @@ namespace ScarlettHost
                     f.StreamingProblem ?? "Sunshine is on this PC already. Sign in to it once, so that handhelds can be paired with it.", HostAction.SetUpStreaming, "Sign in…");
             if (!f.SunshineInstalled)
                 return new(title, f.StreamingProblem != null ? CheckState.Problem : CheckState.ToDo,
-                    f.StreamingProblem ?? "Needs Sunshine, a free program that sends this PC's picture and sound. It is downloaded, checked and installed.",
+                    f.StreamingProblem ?? (f.ControllerReady || f.ControllerWaits
+                        ? "Needs Sunshine, a free program that sends this PC's picture and sound. It is downloaded, checked and installed."
+                        : "Needs Sunshine, a free program that sends this PC's picture and sound, and ViGEmBus, a driver that plays the handheld's controller to games. Both are downloaded, checked and installed."),
                     HostAction.SetUpStreaming, f.StreamingProblem != null ? "Try again" : "Set up");
             if (!f.SunshineRuns && f.SunshineStarting) return new(title, CheckState.Busy, "Sunshine is starting. That can take a minute.");
             if (!f.SunshineRuns)
@@ -97,10 +103,19 @@ namespace ScarlettHost
                 : new(title, CheckState.Good, "Handhelds on your home network can reach this PC.");
         }
 
-        private static HostCheck Controller(HostFacts f) => f.ControllerReady
-            ? new("Controller", CheckState.Good, "The controller driver is installed.")
-            : new("Controller", CheckState.ToDo, "Games on this PC need a driver, ViGEmBus, to see the handheld's controller. Restart this PC after installing it.",
-                HostAction.GetControllerDriver, "Get it…");
+        private static HostCheck Controller(HostFacts f)
+        {
+            const string title = "Controller";
+            if (f.ControllerBusy != null) return new(title, CheckState.Busy, f.ControllerBusy);
+            if (f.ControllerReady) return new(title, CheckState.Good, "The controller driver is installed.");
+            if (f.ControllerWaits)
+                return new(title, CheckState.ToDo, "The controller driver is installed, but doesn't run yet. Restart this PC. If this stays, uninstall ViGEm Bus Driver in Windows' Settings → Apps, and install it here again.");
+            // Not a step of its own: it comes with Sunshine.
+            if (!f.SunshineInstalled) return new(title, CheckState.Optional, "The controller driver (ViGEmBus) is installed along with Sunshine. It is free and signed, but no longer developed.");
+            return f.ControllerProblem != null ? new(title, CheckState.Problem, f.ControllerProblem, HostAction.InstallController, "Try again")
+                : new(title, CheckState.ToDo, "Games on this PC need a driver, ViGEmBus, to see the handheld's controller. It is free and signed, but no longer developed. It is downloaded, checked and installed.",
+                    HostAction.InstallController, "Install");
+        }
 
         private static HostCheck Startup(HostFacts f) => f.StartsWithWindows
             ? new("Start with Windows", CheckState.Good, "Scarlett Host starts quietly when you sign in.", HostAction.DontStartWithWindows, "Turn off")

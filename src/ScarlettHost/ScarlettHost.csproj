@@ -10,7 +10,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <RootNamespace>ScarlettHost</RootNamespace>
     <AssemblyName>ScarlettHost</AssemblyName>
-    <Version>0.1.2</Version>
+    <Version>0.1.3</Version>
     <Product>Scarlett Host</Product>
     <AssemblyTitle>Scarlett Host</AssemblyTitle>
     <Company>Scarlett</Company>
