@@ -1,5 +1,6 @@
 # The whole way on a clean Windows, x64 and ARM (tests/SetupTest): the real program sets up the real Sunshine and both drivers, lets handhelds through the
-# firewall, pairs, starts a game on a display of the handheld's own, and takes everything away again. No picture: these machines have no graphics card.
+# firewall, pairs, starts a game on a display of the handheld's own, and takes everything away again. These machines have no graphics card: the
+# processor encodes what is streamed, and nothing is said about how it runs.
 name: Setup test
 
 on:
@@ -38,3 +39,10 @@ jobs:
       - run: setup-test\SetupTest.exe publish\ScarlettHost.exe
         env:
           SETUP_TEST_PAIRINGS: ${{ inputs.pairings || '3' }}
+          SETUP_TEST_PICTURES: ${{ github.workspace }}\pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ matrix.runtime }}
+          path: pictures
+          if-no-files-found: ignore

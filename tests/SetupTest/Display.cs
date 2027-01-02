@@ -42,6 +42,7 @@ namespace SetupTest
             Check("the driver's signer isn't trusted afterwards", !SignerTrusted());
             Check("Sunshine is told to stream it", Conf().Contains($"output_name = {DisplayDriver.SunshineId}"));
             Check("the window says so", ui.Until("A handheld gets a display of its own size", 20));
+            Picture("set-up");
         }
 
         private static void DisplayIsGone()
@@ -76,6 +77,7 @@ namespace SetupTest
             Console.WriteLine("\nSomebody at the PC");
             await Launch(1920, 1200, 120);
             Check("the window says who streams", ui.Until("Test handheld streams on a display of its own", 20));
+            Picture("streaming");
             Check("a small window on the other screen says so too", ui.Shows("Test handheld is streaming from this PC"));
             using (var second = new Handheld("Second handheld"))
             {
@@ -103,6 +105,7 @@ namespace SetupTest
             Console.WriteLine("\nWithout it");
             Check("turned off", ui.Press("Display: Turn off") && ui.Until("Off: handhelds stream your normal screen.", 20));
             var off = await Launch(1920, 1200, 120);
+            Picture("turned-off");
             Check("the game starts on the normal screen, and the handheld is told", off is { Status: 200 } && off.Text.Contains("\"off\"") && Ours() == null);
             Check("turned on again", ui.Press("Display: Turn on") && ui.Until("A handheld gets a display of its own size", 20));
             Check("the task takes nothing but a screen's numbers", TaskRefuses("1920", "1080", "120 & calc") && TaskRefuses("1", "1", "1") && TaskRefuses("1920"));
@@ -110,6 +113,7 @@ namespace SetupTest
             Registry.SetValue(@"HKEY_LOCAL_MACHINE\" + DisplayDriver.SettingsKey, DisplayDriver.SettingsValue, @"C:\VirtualDisplayDriver");
             var taken = await Launch(1920, 1200, 120);
             Check("a driver from elsewhere isn't touched: the normal screen, and it says why", taken.Text.Contains("\"failed\"") && Ours() == null && ui.Until("Another program on this PC uses the display driver", 20) && SettingsAt() == @"C:\VirtualDisplayDriver", taken.Text);
+            Picture("taken");
             Registry.SetValue(@"HKEY_LOCAL_MACHINE\" + DisplayDriver.SettingsKey, DisplayDriver.SettingsValue, Place);
         }
 
@@ -217,6 +221,21 @@ namespace SetupTest
             Script(ElevatedScripts.Remove(@"C:\none.exe"));
             Check("also when Scarlett Host is removed", SettingsAt() == @"C:\VirtualDisplayDriver");
             Registry.LocalMachine.DeleteSubKeyTree(DisplayDriver.SettingsKey, false);
+        }
+
+        /// <summary>A picture of every screen, side by side as they stand, for somebody to look at afterwards.</summary>
+        private static void Picture(string name)
+        {
+            if (Environment.GetEnvironmentVariable("SETUP_TEST_PICTURES") is not { Length: > 0 } folder) return;
+            try
+            {
+                var screens = Screens();
+                int left = screens.Min(s => s.X), top = screens.Min(s => s.Y), right = screens.Max(s => s.X + s.Width), bottom = screens.Max(s => s.Y + s.Height);
+                using var picture = new System.Drawing.Bitmap(right - left, bottom - top);
+                using (var g = System.Drawing.Graphics.FromImage(picture)) g.CopyFromScreen(left, top, 0, 0, picture.Size);
+                picture.Save(Path.Combine(Directory.CreateDirectory(folder).FullName, name + ".png"));
+            }
+            catch (Exception ex) { Console.WriteLine($"     (no picture of {name}: {ex.Message})"); }
         }
 
         // ── Windows' displays, read on their own here ───────────────────
