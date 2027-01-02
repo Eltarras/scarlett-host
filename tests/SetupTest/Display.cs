@@ -98,7 +98,7 @@ namespace SetupTest
             Check("started again, everything stands as before", ui.Until("Sunshine is set up and running.", 60) && AsBefore() && ui.Until(() => !File.ReadAllText(Path.Combine(State, "host.json")).Contains("\"monitorsBefore\": ["), 15), Said(Screens()));
             Check("and it listens", ui.Until(() => Listens(HostProtocol.ApiPort), 60));
             await Launch(1920, 1200, 120);
-            Check("without a word for a minute it goes", Ours() != null && ui.Until(() => Ours() == null, 90) && AsBefore() && Log().Contains("wasn't heard from for a minute"), Said(Screens()));
+            Check("without a word for a minute it goes", Ours() != null && ui.Until(() => Ours() == null, 90) && AsBefore() && ui.Until(() => Log().Contains("wasn't heard from for a minute"), 15), Said(Screens()));
 
             Console.WriteLine("\nWithout it");
             Check("turned off", ui.Press("Display: Turn off") && ui.Until("Off: handhelds stream your normal screen.", 20));
