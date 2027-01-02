@@ -41,6 +41,14 @@ namespace ScarlettHost
         public List<string> EngineForgets { get; set; } = new();
         /// <summary>The player was told that closing the window leaves Scarlett Host running.</summary>
         public bool ToldItStays { get; set; }
+        /// <summary>A handheld gets a display of its own while it streams, when that is installed.</summary>
+        public bool OwnDisplay { get; set; } = true;
+        /// <summary>
+        /// The monitors as they stood before a handheld's display came; null while there is none. Found at a start, the last
+        /// run ended without putting them back.
+        /// </summary>
+        public List<MonitorPlace>? MonitorsBefore { get; set; }
+        public DateTimeOffset MonitorsNotedAt { get; set; }
     }
 
     /// <summary>

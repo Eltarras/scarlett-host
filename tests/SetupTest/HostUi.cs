@@ -28,7 +28,7 @@ namespace SetupTest
                     found.Add(window);
                     found.AddRange(window.FindAll(TreeScope.Descendants, Condition.TrueCondition).Cast<AutomationElement>());
                 }
-                catch (ElementNotAvailableException) { }
+                catch (Exception ex) when (ex is ElementNotAvailableException or System.Runtime.InteropServices.COMException) { } // a window that comes or goes right now
             return found;
         }
 

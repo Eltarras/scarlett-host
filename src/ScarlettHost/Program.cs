@@ -158,8 +158,11 @@ namespace ScarlettHost
         private readonly HostApi _api;
         private readonly SynchronizationContext _ui;
         private readonly WindowsPc _pc;
+        private readonly WindowsDisplays _displays;
+        private readonly HandheldDisplay _display;
+        private DisplayNotice? _notice;
         private readonly RegisteredWaitHandle _asked, _goes;
-        /// <summary>Runs only while a PIN is up (it runs out) or Sunshine still has to forget a handheld.</summary>
+        /// <summary>Runs only while a PIN is up (it runs out), a handheld has a display, or Sunshine still has to forget one.</summary>
         private readonly System.Windows.Forms.Timer _timer = new() { Interval = 5000 };
         /// <summary>Runs only while the window is open: what it says may change under it.</summary>
         private readonly System.Windows.Forms.Timer _look = new() { Interval = 2500 };
@@ -169,7 +172,7 @@ namespace ScarlettHost
         private PinForm? _pin;
         private HostFacts _facts = new();
         private DateTime _rulesAt = DateTime.MinValue;
-        private string? _logged, _listenProblem, _streamingBusy, _streamingProblem, _networkBusy, _networkProblem, _controllerBusy, _controllerProblem;
+        private string? _logged, _listenProblem, _streamingBusy, _streamingProblem, _networkBusy, _networkProblem, _controllerBusy, _controllerProblem, _displayBusy, _displayProblem;
         private bool _looking, _lookAgain, _forgetting, _finished, _removing;
         /// <summary>The firewall took the rules just now, whatever reading them says.</summary>
         private bool _justAllowed;
@@ -183,11 +186,14 @@ namespace ScarlettHost
             _state = HostState.Load(Path.Combine(Folder, "host.json"), Protect, Unprotect);
             _pairing = new PairingManager(_state);
             _pc = new WindowsPc(_state, Log);
-            _api = new HostApi(_pc, _state, _pairing, new RequestGuard(_state), Log);
+            _displays = new WindowsDisplays(_pc, Log);
+            _display = new HandheldDisplay(_displays, _state, Log);
+            _display.Changed += () => _ui.Post(_ => DisplayChanged(), null);
+            _api = new HostApi(_pc, _state, _pairing, new RequestGuard(_state), Log, _display);
             _pairing.PinShown += (id, name, pin) => _ui.Post(_ => ShowPin(id, name, pin), null);
             _pairing.PinDone += id => _ui.Post(_ => HidePin(id), null);
             _state.Changed += () => _ui.Post(_ => { Look(); Watch(); }, null);
-            _timer.Tick += (_, _) => { _pairing.Tidy(); Watch(); };
+            _timer.Tick += (_, _) => { _pairing.Tidy(); _ = Task.Run(_display.TickAsync); Watch(); };
             _look.Tick += (_, _) => Look();
 
             _tray = new NotifyIcon { Icon = new Icon(_icon, SystemInformation.SmallIconSize), Text = Title, Visible = true };
@@ -200,6 +206,7 @@ namespace ScarlettHost
             Log($"Scarlett Host {_pc.Announce().Version} on Windows {Environment.OSVersion.Version} ({RuntimeInformation.OSArchitecture}, this program {RuntimeInformation.ProcessArchitecture}){(quietly ? ", started with Windows" : "")}");
             if (Dev.Folder != null) Listen();
             KeepStartup();
+            _ = Task.Run(_display.TidyAsync);
             if (quietly) Look();
             else ShowWindow();
             Watch();
@@ -334,12 +341,14 @@ namespace ScarlettHost
                             SunshineRefuses = rules ? await _pc.SunshineRefusesAsync() : before.SunshineRefuses, SunshineStarting = starting, SunshineRuns = answers,
                             Allowed = rules ? WindowsPc.AllowedOnNetwork(port) : before.Allowed, PublicNetwork = WindowsPc.OnPublicNetwork(),
                             ControllerReady = _pc.ControllerReady, ControllerWaits = !_pc.ControllerReady && WindowsPc.DriverInstalled, StartsWithWindows = StartsWithWindows(),
+                            Display = WindowsDisplays.Look() is { } look ? look == DisplaySetUp.Ready && (rules ? await _displays.SetUpAsync() : before.Display) == DisplaySetUp.AnotherChosen ? DisplaySetUp.AnotherChosen : look : null,
                         };
                     });
                     if (_removing) return;
                     if (facts.StreamingReady) _streamingProblem = null;
                     if (facts.Allowed == true) _networkProblem = null;
                     if (facts.ControllerReady) _controllerProblem = null;
+                    if (facts.Display != DisplaySetUp.NotInstalled) _displayProblem = null;
                     _facts = facts;
                     if (_server == null && (_justAllowed || facts.Allowed != false)) Listen();
                     Draw();
@@ -360,7 +369,8 @@ namespace ScarlettHost
             _facts = _facts with
             {
                 ListenProblem = _listenProblem, StreamingBusy = _streamingBusy, StreamingProblem = _streamingProblem, NetworkBusy = _networkBusy,
-                NetworkProblem = _networkProblem, ControllerBusy = _controllerBusy, ControllerProblem = _controllerProblem, Handhelds = _state.Clients.Count,
+                NetworkProblem = _networkProblem, ControllerBusy = _controllerBusy, ControllerProblem = _controllerProblem,
+                DisplayBusy = _displayBusy, DisplayProblem = _displayProblem, DisplayOn = _state.Config.OwnDisplay, DisplayLastFailed = _display.LastFailed, DisplayFor = _display.For?.Name, Handhelds = _state.Clients.Count,
             };
             _window?.Render(new HostView(_state.Name, HostChecks.Headline(_facts), HostChecks.For(_facts), _state.Clients, _pairing.Paused));
         }
@@ -375,6 +385,13 @@ namespace ScarlettHost
                 case HostAction.AllowOnNetwork: AllowOnNetwork(); break;
                 case HostAction.NetworkSettings: Open("ms-settings:network"); break;
                 case HostAction.InstallController: InstallController(); break;
+                case HostAction.InstallDisplay: InstallDisplay(); break;
+                case HostAction.OwnDisplay or HostAction.NoOwnDisplay:
+                    _state.Config.OwnDisplay = action == HostAction.OwnDisplay;
+                    _state.Save();
+                    Look();
+                    break;
+                case HostAction.BringScreensBack: BringScreensBack(); break;
                 case HostAction.StartWithWindows or HostAction.DontStartWithWindows:
                     SetStartWithWindows(action == HostAction.StartWithWindows);
                     Look();
@@ -384,7 +401,44 @@ namespace ScarlettHost
 
         private void Forget(PairedClient client)
         {
-            if (Ask($"Forget {client.Name}? It can't start or stream anything from this PC until it pairs again.")) _state.Forget(client.Id);
+            if (!Ask($"Forget {client.Name}? It can't start or stream anything from this PC until it pairs again.")) return;
+            _state.Forget(client.Id);
+            _ = Task.Run(() => _display.OverAsync(client.Id));
+        }
+
+        // ── A handheld's display ────────────────────────────────────────
+
+        /// <summary>It came or went: somebody at this PC is told whose it is, and can end it.</summary>
+        private void DisplayChanged()
+        {
+            _notice?.Close();
+            if (_removing) return;
+            _notice = _display.For is { } who ? DisplayNotice.Show(who.Name, BringScreensBack) : null;
+            if (_notice is { } notice) notice.FormClosed += (_, _) => { if (_notice == notice) _notice = null; };
+            Draw();
+            Look();
+            Watch();
+        }
+
+        private void BringScreensBack() => Task.Run(() => _display.BringBackAsync("somebody at this PC wanted their screens back"));
+
+        /// <summary>Installs what a handheld's display needs on its own: Sunshine was here before, or this didn't make it the first time.</summary>
+        private async void InstallDisplay()
+        {
+            if (_displayBusy != null || _controllerBusy != null || _streamingBusy != null) return;
+            _displayProblem = null;
+            _displayBusy = "Setting up…";
+            Draw();
+            string? why = null;
+            try { why = await SunshineSetup.InstallDisplayAsync(Folder, say => _ui.Post(_ => { if (_displayBusy != null) { _displayBusy = say; Draw(); } }, null), Log); }
+            finally
+            {
+                _displayBusy = null;
+                _displayProblem = why;
+                _rulesAt = DateTime.MinValue;
+                Look();
+            }
+            Say(why ?? "A handheld now gets a display of its own while it streams.", why == null ? ToolTipIcon.Info : ToolTipIcon.Warning);
         }
 
         private static void OpenLog()
@@ -405,6 +459,7 @@ namespace ScarlettHost
             menu.Items.Add(new ToolStripMenuItem($"Open {Title}", null, (_, _) => ShowWindow()) { Font = new Font(menu.Font, FontStyle.Bold) });
             menu.Items.Add(new ToolStripMenuItem($"{_state.Name.Replace("&", "&&")}: {HostChecks.Headline(_facts)}") { Enabled = false });
             menu.Items.Add(new ToolStripSeparator());
+            if (_display.For is { } who) menu.Items.Add($"Bring my screens back ({who.Name.Replace("&", "&&")} is streaming)", null, (_, _) => BringScreensBack());
             if (_facts.PublicNetwork)
                 menu.Items.Add("Windows counts this network as public, so handhelds can't reach this PC…", null, (_, _) => Do(HostAction.NetworkSettings));
             var clients = _state.Clients;
@@ -422,6 +477,8 @@ namespace ScarlettHost
             }, null, (_, _) => Do(streaming.Action)) { Enabled = streaming.Action != HostAction.None });
             if (HostChecks.For(_facts).Any(c => c.Action == HostAction.InstallController))
                 menu.Items.Add(new ToolStripMenuItem("Install the controller driver (ViGEmBus)…", null, (_, _) => Do(HostAction.InstallController)) { Enabled = _streamingBusy == null });
+            if (HostChecks.For(_facts).Any(c => c.Action == HostAction.InstallDisplay))
+                menu.Items.Add(new ToolStripMenuItem("Install the display driver…", null, (_, _) => Do(HostAction.InstallDisplay)) { Enabled = _streamingBusy == null });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Start with Windows", null, (_, _) => { SetStartWithWindows(!StartsWithWindows()); Look(); }) { Checked = StartsWithWindows() });
             menu.Items.Add(new ToolStripMenuItem("Allow on the network (firewall)…", null, (_, _) => Do(HostAction.AllowOnNetwork)) { Enabled = _networkBusy == null });
@@ -465,10 +522,12 @@ namespace ScarlettHost
                 _streamingBusy = null;
                 _streamingProblem = outcome.Why;
                 _controllerProblem = outcome.Driver ?? _controllerProblem;
+                _displayProblem = outcome.Display ?? _displayProblem;
                 _rulesAt = DateTime.MinValue;
                 Look();
             }
             if (outcome is { Ready: true, Driver: { } driver }) Say("Streaming is set up, but not the controller. " + driver, ToolTipIcon.Warning);
+            else if (outcome is { Ready: true, Display: { } display }) Say("Streaming is set up, but a handheld gets no display of its own. " + display, ToolTipIcon.Warning);
             else if (outcome.Ready) Say("Streaming is set up. Click here to see what else is needed.", ToolTipIcon.Info);
             else if (outcome.Why != null) Say(outcome.Why, ToolTipIcon.Warning);
         }
@@ -476,7 +535,7 @@ namespace ScarlettHost
         /// <summary>Installs the controller driver on its own: Sunshine was here before, or the driver didn't make it the first time.</summary>
         private async void InstallController()
         {
-            if (_controllerBusy != null || _streamingBusy != null) return;
+            if (_controllerBusy != null || _displayBusy != null || _streamingBusy != null) return;
             _controllerProblem = null;
             _controllerBusy = "Setting up…";
             Draw();
@@ -536,7 +595,7 @@ namespace ScarlettHost
         /// </summary>
         private async void RemoveAll()
         {
-            if (_removing || !Ask("Remove Scarlett Host from this PC? Paired handhelds are forgotten, and its firewall rules (administrator approval), its settings and its log go.\n\n"
+            if (_removing || !Ask("Remove Scarlett Host from this PC? Paired handhelds are forgotten, and its firewall rules and display driver (administrator approval), its settings and its log go.\n\n"
                 + "Sunshine and the controller driver stay: uninstall them (Sunshine, ViGEm Bus Driver) in Windows' Settings → Apps if you don't use them. Then delete the program.")) return;
             _removing = true;
             bool gone = false;
@@ -557,8 +616,9 @@ namespace ScarlettHost
             await _pc.ForgetInSunshineAsync();
             if (_state.EngineForgets.Count > 0 && !Ask("Sunshine doesn't answer, so the handhelds' Moonlight stays paired with it. Remove them on Sunshine's own page, or uninstall it. Go on?")) return false;
             SetStartWithWindows(false);
-            if (await SunshineSetup.ElevatedAsync(ElevatedScripts.RemoveFromFirewall(Environment.ProcessPath!)) == null
-                && !Ask("Without the approval its firewall rules stay. Go on?")) return false;
+            await Task.Run(() => _display.BringBackAsync("Scarlett Host is being removed"));
+            if (await SunshineSetup.ElevatedAsync(ElevatedScripts.Remove(Environment.ProcessPath!)) == null
+                && !Ask("Without the approval its firewall rules and its display driver stay. Go on?")) return false;
             foreach (var file in new[] { "host.json", "host.json.tmp", "host.log", "host.log.old" })
                 try { File.Delete(Path.Combine(Folder, file)); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             try { Directory.Delete(Folder); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -586,7 +646,7 @@ namespace ScarlettHost
         private async void Watch()
         {
             bool forget = _state.EngineForgets.Count > 0;
-            _timer.Enabled = _pin != null || forget;
+            _timer.Enabled = _pin != null || forget || _display.For != null || _display.Waits;
             if (!forget || _forgetting) return;
             _forgetting = true;
             try { await _pc.ForgetInSunshineAsync(); }
@@ -655,12 +715,16 @@ namespace ScarlettHost
             _asked.Unregister(null);
             _goes.Unregister(null);
             _look.Dispose();
+            _notice?.Dispose();
+            // No handheld starts anything from here on.
+            _server?.Dispose();
+            _discovery?.Dispose();
+            // Ending would end the display too; this way the monitors are back before it does.
+            Task.Run(() => _display.BringBackAsync("Scarlett Host ends")).Wait(TimeSpan.FromSeconds(4));
             _window?.Dispose();
             _timer.Dispose();
             _tray.Visible = false;
             _tray.Dispose();
-            _server?.Dispose();
-            _discovery?.Dispose();
             base.ExitThreadCore();
         }
     }

@@ -163,6 +163,15 @@ namespace ScarlettHost
                 : $"Sunshine sees the controller driver{(Text(driver, "version") is { Length: > 0 } version ? " " + version : "")}{(Is("version_compatible") ? "" : ", which is too old for it")}";
         }
 
+        /// <summary>The display Sunshine is set to stream: empty when none was chosen, null when it doesn't say.</summary>
+        public async Task<string?> OutputAsync(CancellationToken ct)
+        {
+            using var response = await _http.GetAsync("/api/config", ct);
+            if (!response.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            return doc.RootElement.ValueKind == JsonValueKind.Object ? Text(doc.RootElement, "output_name") ?? "" : null;
+        }
+
         /// <summary>Has Sunshine forget every Moonlight whose name holds this tag (<see cref="PairedClient.EngineTag"/>). True when none is left.</summary>
         public async Task<bool> ForgetAsync(string tag, CancellationToken ct)
         {

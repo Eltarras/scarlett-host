@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/ScarlettHost.Core/ScarlettHost.Core.csproj" />
     <Project Path="src/ScarlettHost/ScarlettHost.csproj" />
+    <Project Path="src/ScarlettHost.Display/ScarlettHost.Display.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/ScarlettHost.Tests/ScarlettHost.Tests.csproj" />

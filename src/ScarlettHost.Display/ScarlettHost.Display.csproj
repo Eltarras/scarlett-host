@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The helper that holds a handheld's display. Natively compiled, as Windows refuses to make a device for code that belongs to
+       no program file, which is what .NET otherwise makes. It is carried inside ScarlettHost.exe (see its DisplayHelper). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <PublishAot>true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <StackTraceSupport>false</StackTraceSupport>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>ScarlettHost.Display</RootNamespace>
+    <AssemblyName>ScarlettHostDisplay</AssemblyName>
+    <Version>0.1.4</Version>
+    <Product>Scarlett Host</Product>
+    <AssemblyTitle>Scarlett Host's display</AssemblyTitle>
+    <Company>Scarlett</Company>
+    <Copyright>MIT License</Copyright>
+  </PropertyGroup>
+  <!-- Its rules are the core's, and nothing else of it. -->
+  <ItemGroup>
+    <Compile Include="../ScarlettHost.Core/DisplayDriver.cs" />
+    <Compile Include="../ScarlettHost.Core/DisplayMode.cs" />
+  </ItemGroup>
+</Project>

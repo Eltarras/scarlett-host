@@ -24,7 +24,7 @@ namespace SetupTest
     /// runs on GitHub's throwaway machines only, where nobody has to approve an administrator prompt. It says nothing about
     /// the picture, which such a machine has no graphics card for.
     /// </summary>
-    internal static class Program
+    internal static partial class Program
     {
         private const string Moonlight = "https://github.com/moonlight-stream/moonlight-qt/releases/download/v6.2.0/MoonlightPortable-";
         private static readonly string Files = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Sunshine = Path.Combine(Files, "Sunshine");
@@ -71,7 +71,7 @@ namespace SetupTest
             ui.Start();
             if (!Check("its window opens", ui.Until("Not ready yet", 60))) return;
             Check("it asks for Sunshine and the firewall", ui.Shows("Streaming: Set up") && ui.Shows("Network: Allow"));
-            Check("it says that the controller driver comes along", ui.Shows("and ViGEmBus, a driver") && !ui.Shows("Controller: Install") && !File.Exists(Driver));
+            Check("it says that the controller driver comes along", ui.Shows("ViGEmBus, a driver") && ui.Shows("Virtual Display Driver") && !ui.Shows("Controller: Install") && !File.Exists(Driver));
             Check("it doesn't listen yet", !Listens(HostProtocol.ApiPort));
 
             Console.WriteLine("\nStreaming: Set up");
@@ -88,6 +88,7 @@ namespace SetupTest
             Check("Sunshine sees it", ui.Until(() => Log().Contains("Sunshine sees the controller driver 1."), 20), Log().Split('\n').LastOrDefault(l => l.Contains("controller driver", StringComparison.Ordinal))?.Trim() ?? "");
             var its = Rules("Sunshine");
             Check("its firewall rules are for private networks and the local subnet", its.Count > 0 && its.All(r => r is { Profiles: FirewallRule.Private, From: "LocalSubnet" }), Said(its));
+            DisplayIsSetUp(ui);
             Check("the installers are gone", InstallersGone());
             var kept = File.ReadAllText(Path.Combine(State, "host.json"));
             Check("no first login is left", !kept.Contains("\"SunshineProtectedFirst\":\"", StringComparison.OrdinalIgnoreCase));
@@ -112,6 +113,8 @@ namespace SetupTest
             Check("starts that game through Steam's link", launched.Status == 204 && ui.Until(() => File.Exists(asked), 20) && File.ReadAllText(asked).Contains("steam://rungameid/1145360"), File.Exists(asked) ? File.ReadAllText(asked).Trim() : "");
             Check("can't start another", (await handheld.AskAsync(HttpMethod.Post, "/v1/launch", new LaunchRequest { Key = "steam:1" })).Status == 404);
 
+            await DisplayAsync(ui, handheld);
+
             Console.WriteLine("\nIts Moonlight");
             var moonlight = await MoonlightAsync();
             if (!Check("the pinned release, checked", moonlight != null)) return;
@@ -130,6 +133,7 @@ namespace SetupTest
                 if (paired && tries == 1) first++;
             }
             Console.WriteLine($"     ({first} of {rounds} the first time; {_left} Moonlights hung while they exited, and were ended)");
+            await StreamsAsync(ui, handheld, moonlight!);
 
             Console.WriteLine("\nStart with Windows, and a restart of the program");
             Check("turned on", ui.Press("Start with Windows: Turn on") && ui.Until(() => RunValue() != null, 15), RunValue() ?? "");
@@ -167,6 +171,7 @@ namespace SetupTest
             Check("its rules are gone", Rules(ElevatedScripts.FirewallRule).Count == 0);
             Check("its folder and Start with Windows are gone", !Directory.Exists(State) && RunValue() == null);
             Check("the controller driver stays", File.Exists(Driver));
+            DisplayIsGone();
             Check("Sunshine stays, and has forgotten the handheld's Moonlight", File.Exists(program) && !Paired(moonlight!));
 
             Console.WriteLine("\nSunshine uninstalled, as Windows' Settings does");
@@ -181,14 +186,16 @@ namespace SetupTest
             Check("the driver that was here was left alone", File.GetCreationTimeUtc(Driver) == kind && !Log().Contains("the controller driver is installed"));
             Check("the Moonlight from before isn't paired", !Paired(moonlight!));
             Check("removed again", ui.Press("Remove Scarlett Host…") && ui.Press("Yes") && ui.Until(() => ui.Running.Length == 0, 90) && !Directory.Exists(State));
+            DisplayIsGone();
             Uninstall("Sunshine", program);
             Uninstall("ViGEm Bus Driver", Driver);
+            DisplayAlone(ui);
 
             Console.WriteLine("\nOnly the driver fails");
             var msi = Path.Combine(Work, "sunshine.msi");
             using (var http = new HttpClient()) File.WriteAllBytes(msi, await http.GetByteArrayAsync(SunshineRelease.InstallerUrl(Arm)));
             int exit = Script(ElevatedScripts.InstallSunshine(msi, SunshineRelease.Sha256(Arm), SunshineRelease.User, SunshineRelease.NewPassword(), changed));
-            Check("Sunshine is set up all the same", ElevatedScripts.Read(exit) == (0, ElevatedScripts.DriverNotGenuine) && File.Exists(program) && !File.Exists(Driver)
+            Check("Sunshine is set up all the same", ElevatedScripts.Read(exit) == (0, ElevatedScripts.DriverNotGenuine, 0) && File.Exists(program) && !File.Exists(Driver)
                 && Run("sc.exe", $"query {SunshineRelease.ServiceName}").Text.Contains("RUNNING"), $"exit {exit}");
             Uninstall("Sunshine", program);
         }

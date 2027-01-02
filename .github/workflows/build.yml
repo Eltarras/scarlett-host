@@ -35,7 +35,9 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 9.0.x
-      - run: dotnet publish src/ScarlettHost/ScarlettHost.csproj --configuration Release --runtime win-${{ matrix.arch }} --output publish
+      # First the helper that holds a handheld's display, which the program carries in it.
+      - run: dotnet publish src/ScarlettHost.Display/ScarlettHost.Display.csproj --configuration Release --runtime win-${{ matrix.arch }} --output display
+      - run: dotnet publish src/ScarlettHost/ScarlettHost.csproj --configuration Release --runtime win-${{ matrix.arch }} --output publish -p:DisplayHelper=$PWD\display\ScarlettHostDisplay.exe
       - run: Rename-Item publish\ScarlettHost.exe ScarlettHost-${{ matrix.arch }}.exe
       - uses: actions/upload-artifact@v4
         with:

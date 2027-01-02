@@ -10,7 +10,8 @@ namespace ScarlettHost
     /// <summary>What a line's button does. The notification area's menu offers the same ones.</summary>
     public enum HostAction
     {
-        None, SetUpStreaming, StartStreaming, AllowOnNetwork, NetworkSettings, InstallController, StartWithWindows, DontStartWithWindows,
+        None, SetUpStreaming, StartStreaming, AllowOnNetwork, NetworkSettings, InstallController, InstallDisplay, OwnDisplay, NoOwnDisplay, BringScreensBack,
+        StartWithWindows, DontStartWithWindows,
     }
 
     /// <summary>One line of the window: what it is about, how it stands in plain words, and at most one button.</summary>
@@ -46,6 +47,14 @@ namespace ScarlettHost
         public bool ControllerWaits { get; init; }
         public string? ControllerBusy { get; init; }
         public string? ControllerProblem { get; init; }
+        /// <summary>How this PC stands with a handheld's display; null in a build that can't set it up (it has no helper in it).</summary>
+        public DisplaySetUp? Display { get; init; }
+        /// <summary>The player wants handhelds to have one; the last one couldn't be made; and whose is there now.</summary>
+        public bool DisplayOn { get; init; }
+        public bool DisplayLastFailed { get; init; }
+        public string? DisplayFor { get; init; }
+        public string? DisplayBusy { get; init; }
+        public string? DisplayProblem { get; init; }
         public bool StartsWithWindows { get; init; }
         public int Handhelds { get; init; }
 
@@ -55,13 +64,16 @@ namespace ScarlettHost
         public string ForTheLog() => string.Join("; ",
             "Sunshine " + (!SunshineInstalled ? "isn't installed" : !SunshineSignedIn ? "has no login here" : SunshineRuns && SunshineRefuses ? "doesn't take the login" : SunshineRuns ? "answers" : SunshineStarting ? "is starting" : "isn't running"),
             "firewall " + (Allowed switch { true => "lets handhelds in", false => "keeps handhelds out", null => "not read" }),
-            PublicNetwork ? "public network" : "private network", ControllerReady ? "controller driver" : ControllerWaits ? "controller driver doesn't run" : "no controller driver", $"{Handhelds} paired");
+            PublicNetwork ? "public network" : "private network", ControllerReady ? "controller driver" : ControllerWaits ? "controller driver doesn't run" : "no controller driver",
+            Display switch { null => "no display part", DisplaySetUp.Ready => DisplayOn ? "display for handhelds" : "display for handhelds off", DisplaySetUp.Taken => "display driver taken", DisplaySetUp.AnotherChosen => "Sunshine set to a display", _ => "no display driver" },
+            $"{Handhelds} paired");
     }
 
     /// <summary>What the window says: a line for each thing streaming needs on this PC, and one sentence over them.</summary>
     public static class HostChecks
     {
-        public static IReadOnlyList<HostCheck> For(HostFacts f) => [Streaming(f), Network(f), Controller(f), Startup(f)];
+        public static IReadOnlyList<HostCheck> For(HostFacts f) =>
+            f.Display == null ? [Streaming(f), Network(f), Controller(f), Startup(f)] : [Streaming(f), Network(f), Controller(f), Display(f), Startup(f)];
 
         private static HostCheck Streaming(HostFacts f)
         {
@@ -75,9 +87,7 @@ namespace ScarlettHost
                     f.StreamingProblem ?? "Sunshine is on this PC already. Sign in to it once, so that handhelds can be paired with it.", HostAction.SetUpStreaming, "Sign in…");
             if (!f.SunshineInstalled)
                 return new(title, f.StreamingProblem != null ? CheckState.Problem : CheckState.ToDo,
-                    f.StreamingProblem ?? (f.ControllerReady || f.ControllerWaits
-                        ? "Needs Sunshine, a free program that sends this PC's picture and sound. It is downloaded, checked and installed."
-                        : "Needs Sunshine, a free program that sends this PC's picture and sound, and ViGEmBus, a driver that plays the handheld's controller to games. Both are downloaded, checked and installed."),
+                    f.StreamingProblem ?? Needs(!f.ControllerReady && !f.ControllerWaits, f.Display == DisplaySetUp.NotInstalled),
                     HostAction.SetUpStreaming, f.StreamingProblem != null ? "Try again" : "Set up");
             if (!f.SunshineRuns && f.SunshineStarting) return new(title, CheckState.Busy, "Sunshine is starting. That can take a minute.");
             if (!f.SunshineRuns)
@@ -85,6 +95,18 @@ namespace ScarlettHost
             if (f.SunshineRefuses)
                 return new(title, CheckState.Problem, "Sunshine doesn't take Scarlett Host's login any more. Until you sign in again, no new handheld can stream, and a forgotten one may still.", HostAction.SetUpStreaming, "Sign in…");
             return new(title, CheckState.Good, "Sunshine is set up and running.");
+        }
+
+        private static string Needs(bool controller, bool display)
+        {
+            const string sunshine = "Needs Sunshine, a free program that sends this PC's picture and sound";
+            const string pads = "ViGEmBus, a driver that plays the handheld's controller to games", screen = "Virtual Display Driver, which gives the handheld a display of its own size";
+            return (controller, display) switch
+            {
+                (false, false) => $"{sunshine}. It is downloaded, checked and installed.",
+                (true, true) => $"{sunshine}; {pads}; and {screen}. All three are downloaded, checked and installed.",
+                _ => $"{sunshine}, and {(controller ? pads : screen)}. Both are downloaded, checked and installed.",
+            };
         }
 
         private static HostCheck Network(HostFacts f)
@@ -115,6 +137,32 @@ namespace ScarlettHost
             return f.ControllerProblem != null ? new(title, CheckState.Problem, f.ControllerProblem, HostAction.InstallController, "Try again")
                 : new(title, CheckState.ToDo, "Games on this PC need a driver, ViGEmBus, to see the handheld's controller. It is free and signed, but no longer developed. It is downloaded, checked and installed.",
                     HostAction.InstallController, "Install");
+        }
+
+        private static HostCheck Display(HostFacts f)
+        {
+            const string title = "Display";
+            if (f.DisplayFor != null)
+                return new(title, CheckState.Good, $"{f.DisplayFor} streams on a display of its own. It is the main one until the stream is over.", HostAction.BringScreensBack, "Bring my screens back");
+            if (f.DisplayBusy != null) return new(title, CheckState.Busy, f.DisplayBusy);
+            switch (f.Display)
+            {
+                case DisplaySetUp.Taken:
+                    return new(title, CheckState.Optional, "Another program on this PC uses the display driver, which can serve only one. So handhelds stream your normal screen.");
+                case DisplaySetUp.AnotherChosen:
+                    return new(title, CheckState.Optional, "Sunshine is set to stream a display you chose (Output Name on its web page), so handhelds stream that one.");
+                case DisplaySetUp.NotInstalled when !f.SunshineInstalled:
+                    return new(title, CheckState.Optional, "A handheld gets a display of its own size while it streams. What that needs is installed along with Sunshine.");
+                case DisplaySetUp.NotInstalled when f.DisplayProblem != null:
+                    return new(title, CheckState.Problem, f.DisplayProblem, HostAction.InstallDisplay, "Try again");
+                case DisplaySetUp.NotInstalled:
+                    return new(title, CheckState.Optional, "Handhelds stream your normal screen. With Virtual Display Driver, each gets a display of its own size while it streams. It is free and signed. It is downloaded, checked and installed.",
+                        HostAction.InstallDisplay, "Install");
+            }
+            if (!f.DisplayOn) return new(title, CheckState.Optional, "Off: handhelds stream your normal screen.", HostAction.OwnDisplay, "Turn on");
+            return f.DisplayLastFailed
+                ? new(title, CheckState.Problem, "The last handheld couldn't get a display of its own, so your normal screen was streamed. Restart this PC if that happens again; the log has more.", HostAction.NoOwnDisplay, "Turn off")
+                : new(title, CheckState.Good, "A handheld gets a display of its own size while it streams. Afterwards your screens are as before.", HostAction.NoOwnDisplay, "Turn off");
         }
 
         private static HostCheck Startup(HostFacts f) => f.StartsWithWindows

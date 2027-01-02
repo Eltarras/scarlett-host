@@ -6,6 +6,7 @@ using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -22,9 +23,10 @@ namespace ScarlettHost
     {
         /// <summary>
         /// How setting it up went; with neither, the player closed the sign-in. <paramref name="Driver"/> is why the controller
-        /// driver isn't here though it was to be, which doesn't stop the rest.
+        /// driver isn't here though it was to be, and <paramref name="Display"/> why a handheld can't have a display of its own; neither
+        /// stops the rest.
         /// </summary>
-        public sealed record Outcome(bool Ready, string? Why = null, string? Driver = null);
+        public sealed record Outcome(bool Ready, string? Why = null, string? Driver = null, string? Display = null);
 
         /// <summary>How long Sunshine gets to answer once it is installed: it looks for controllers and encoders first.</summary>
         private static readonly TimeSpan AnswerLimit = TimeSpan.FromSeconds(100);
@@ -48,6 +50,7 @@ namespace ScarlettHost
             }
 
             string msi = Path.Combine(folder, $"Sunshine-{Guid.NewGuid():N}.msi"), driver = Path.Combine(folder, $"ViGEmBus-{Guid.NewGuid():N}.exe");
+            using var parts = new DisplayFiles(folder);
             try
             {
                 say("Downloading Sunshine…");
@@ -63,16 +66,20 @@ namespace ScarlettHost
                 var driverWhy = wanted ? await DownloadDriverAsync(http, driver, say, log) : null;
                 bool both = wanted && driverWhy == null;
 
+                bool screen = WindowsDisplays.Look() == DisplaySetUp.NotInstalled;
+                var displayWhy = screen ? await parts.GetAsync(http, say, log) : null;
+                var display = screen && displayWhy == null ? parts.Parts : null;
+
                 // On a command line, which other programs can see and Windows may note in its event log: it isn't taken for the
                 // login, and is replaced as soon as Sunshine answers (at the next start, if it doesn't in time).
                 var first = SunshineRelease.NewPassword();
-                say(both ? "Installing Sunshine and the controller driver (ViGEmBus)… Windows asks for your approval first." : "Installing Sunshine… Windows asks for your approval first.");
-                if (await ElevatedAsync(ElevatedScripts.InstallSunshine(msi, SunshineRelease.Sha256(IsArm), SunshineRelease.User, first, both ? driver : null)) is not { } ended)
+                say($"Installing Sunshine{(both && display != null ? " and the two drivers" : both ? " and the controller driver (ViGEmBus)" : display != null ? " and the display driver" : "")}… Windows asks for your approval first.");
+                if (await ElevatedAsync(ElevatedScripts.InstallSunshine(msi, SunshineRelease.Sha256(IsArm), SunshineRelease.User, first, both ? driver : null, display)) is not { } ended)
                 {
                     log("Sunshine: administrator approval declined");
                     return new(false, "Sunshine wasn't installed: Windows' question for approval was declined.");
                 }
-                var (exit, driverExit) = ElevatedScripts.Read(ended);
+                var (exit, driverExit, displayExit) = ElevatedScripts.Read(ended);
                 if (exit != 0) log($"Sunshine: the installation ended with {exit}");
                 if (exit is not (0 or ElevatedScripts.ServiceExit))
                     return new(false, exit switch
@@ -83,8 +90,9 @@ namespace ScarlettHost
                     });
 
                 if (both) driverWhy = DriverWhy(driverExit, log);
+                if (display != null) displayWhy = DisplayWhy(displayExit, log);
                 state.SetFirstLogin(first);
-                return await FinishAsync(state, first, say, log) with { Driver = driverWhy };
+                return await FinishAsync(state, first, say, log) with { Driver = driverWhy, Display = displayWhy };
             }
             catch (InvalidDataException) { return new(false, NotGenuine); }
             catch (HttpRequestException ex)
@@ -111,12 +119,13 @@ namespace ScarlettHost
         public static async Task<string?> InstallDriverAsync(string folder, Action<string> say, Action<string> log)
         {
             var driver = Path.Combine(folder, $"ViGEmBus-{Guid.NewGuid():N}.exe");
+            using var parts = new DisplayFiles(folder);
             try
             {
                 using var http = Web();
                 if (await DownloadDriverAsync(http, driver, say, log) is { } why) return why;
                 say("Installing the controller driver (ViGEmBus)… Windows asks for your approval first.");
-                if (await ElevatedAsync(ElevatedScripts.InstallDriver(driver)) is { } exit) return DriverWhy(ElevatedScripts.Read(exit) is (0, var its) ? its : ElevatedScripts.DriverFailed, log);
+                if (await ElevatedAsync(ElevatedScripts.InstallDriver(driver)) is { } exit) return DriverWhy(ElevatedScripts.Read(exit) is (0, var its, _) ? its : ElevatedScripts.DriverFailed, log);
                 log("the controller driver: administrator approval declined");
                 return "The controller driver wasn't installed: Windows' question for approval was declined.";
             }
@@ -150,6 +159,74 @@ namespace ScarlettHost
                 0 => null, ElevatedScripts.DriverNotGenuine => "What was downloaded isn't the controller driver Scarlett Host expects, so it wasn't installed.",
                 _ => "The controller driver's installer failed. Restart this PC, then try again.",
             };
+        }
+
+        /// <summary>
+        /// Installs what a handheld's display needs for a Sunshine that is here already, after one administrator approval. Why it
+        /// didn't work, or null when it did.
+        /// </summary>
+        public static async Task<string?> InstallDisplayAsync(string folder, Action<string> say, Action<string> log)
+        {
+            using var parts = new DisplayFiles(folder);
+            using var http = Web();
+            if (await parts.GetAsync(http, say, log) is { } why) return why;
+            say("Installing the display driver… Windows asks for your approval first.");
+            if (await ElevatedAsync(ElevatedScripts.InstallDisplay(parts.Parts!)) is not { } exit)
+            {
+                log("the display driver: administrator approval declined");
+                return "The display driver wasn't installed: Windows' question for approval was declined.";
+            }
+            var (sunshine, _, its) = ElevatedScripts.Read(exit);
+            if (sunshine == ElevatedScripts.ServiceExit) log("Sunshine didn't start again");
+            return DisplayWhy(sunshine is 0 or ElevatedScripts.ServiceExit ? its : ElevatedScripts.DisplayFailed, log);
+        }
+
+        private static string? DisplayWhy(int exit, Action<string> log)
+        {
+            log(exit == 0 ? "what a handheld's display needs is installed" : $"the display driver: ended with {exit}");
+            return exit switch
+            {
+                // Its line in the window says so as long as that is so.
+                0 or ElevatedScripts.DisplayTaken or ElevatedScripts.DisplayAnotherChosen => null,
+                ElevatedScripts.DisplayNotGenuine => "What was downloaded isn't the display driver Scarlett Host expects, so it wasn't installed.",
+                _ => "The display driver couldn't be installed. Restart this PC, then try again.",
+            };
+        }
+
+        /// <summary>The display driver's download and the helper from inside this program, as files for the script, which checks both again. They are gone afterwards.</summary>
+        private sealed class DisplayFiles(string folder) : IDisposable
+        {
+            private readonly string _driver = Path.Combine(folder, $"Display-{Guid.NewGuid():N}.zip"), _helper = Path.Combine(folder, $"Display-{Guid.NewGuid():N}.exe");
+
+            public ElevatedScripts.DisplayParts? Parts { get; private set; }
+
+            /// <summary>Why it couldn't be had, or null.</summary>
+            public async Task<string?> GetAsync(HttpClient http, Action<string> say, Action<string> log)
+            {
+                say("Downloading the display driver…");
+                try
+                {
+                    var bytes = await Download.ReadAsync(http, DisplayDriver.DownloadUrl(IsArm), DisplayDriver.MaxBytes, percent => say($"Downloading the display driver… {percent} %"), CancellationToken.None);
+                    if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(DisplayDriver.Sha256(IsArm), StringComparison.OrdinalIgnoreCase)) return DisplayWhy(ElevatedScripts.DisplayNotGenuine, log);
+                    if (WindowsDisplays.Helper() is not { } helper || WindowsIdentity.GetCurrent().User is not { } player) return DisplayWhy(ElevatedScripts.DisplayFailed, log);
+                    await File.WriteAllBytesAsync(_driver, bytes);
+                    await File.WriteAllBytesAsync(_helper, helper);
+                    Parts = new(_driver, DisplayDriver.Sha256(IsArm), _helper, Convert.ToHexString(SHA256.HashData(helper)), player.Value);
+                    return null;
+                }
+                catch (InvalidDataException) { return DisplayWhy(ElevatedScripts.DisplayNotGenuine, log); }
+                catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException)
+                {
+                    log($"the display driver: {ex.GetType().Name}");
+                    return "The display driver couldn't be downloaded. Check this PC's internet connection, then try again.";
+                }
+            }
+
+            public void Dispose()
+            {
+                Delete(_driver);
+                Delete(_helper);
+            }
         }
 
         /// <summary>For the downloads, which have limits of their own.</summary>
