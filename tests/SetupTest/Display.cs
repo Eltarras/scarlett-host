@@ -240,10 +240,11 @@ namespace SetupTest
             {
                 dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service")!)!;
                 service.Connect();
-                return service.GetFolder(@"\").GetTask(DisplayDriver.Task).GetSecurityDescriptor(5);
+                var may = new System.Security.AccessControl.RawSecurityDescriptor((string)service.GetFolder(@"\").GetTask(DisplayDriver.Task).GetSecurityDescriptor(5));
+                return may.Owner + ": " + string.Join(", ", may.DiscretionaryAcl!.Cast<System.Security.AccessControl.CommonAce>().Select(a => a.SecurityIdentifier));
             }
             Check("installed by itself", Put(player) == 0 && DriverInStore() && Who().Contains(player), Who());
-            Check("again for another account: both may start it", Put(other) == 0 && Who() is var who && who.Contains(player) && who.Contains(other) && who.StartsWith("O:BA"), Who());
+            Check("again for another account: both may start it", Put(other) == 0 && Who() is var who && who.Contains(player) && who.Contains(other) && who.StartsWith("S-1-5-32-544:"), Who());
             File.WriteAllText(theirs, "theirs");
             Script(ElevatedScripts.Remove(@"C:\none.exe"));
             Check("removed: the driver goes, a file of the player's in that folder stays", !DriverInStore() && File.Exists(theirs) && !File.Exists(HelperFile) && SettingsAt() == null && Registry.LocalMachine.OpenSubKey(DisplayDriver.NotesKey) == null);
