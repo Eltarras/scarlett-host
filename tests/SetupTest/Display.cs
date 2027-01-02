@@ -19,7 +19,8 @@ namespace SetupTest
     /// <summary>The handheld's own display, with the real driver, the real task and the real helper. Nobody sees its picture here.</summary>
     internal static partial class Program
     {
-        private static readonly string Place = Path.Combine(Files, DisplayDriver.Folder), HelperFile = Path.Combine(Place, DisplayDriver.Helper);
+        private static string Place => Path.Combine(Files, DisplayDriver.Folder);
+        private static string HelperFile => Path.Combine(Place, DisplayDriver.Helper);
 
         private static string Conf() => Path.Combine(Sunshine, "config", "sunshine.conf") is var conf && File.Exists(conf) ? File.ReadAllText(conf) : "";
 
