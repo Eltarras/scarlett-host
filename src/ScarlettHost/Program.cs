@@ -411,8 +411,8 @@ namespace ScarlettHost
         /// <summary>It came or went: somebody at this PC is told whose it is, and can end it.</summary>
         private void DisplayChanged()
         {
-            if (_removing) return;
             _notice?.Close();
+            if (_removing) return;
             _notice = _display.For is { } who ? DisplayNotice.Show(who.Name, BringScreensBack) : null;
             if (_notice is { } notice) notice.FormClosed += (_, _) => { if (_notice == notice) _notice = null; };
             Draw();
@@ -646,7 +646,7 @@ namespace ScarlettHost
         private async void Watch()
         {
             bool forget = _state.EngineForgets.Count > 0;
-            _timer.Enabled = _pin != null || forget || _display.For != null;
+            _timer.Enabled = _pin != null || forget || _display.For != null || _display.Waits;
             if (!forget || _forgetting) return;
             _forgetting = true;
             try { await _pc.ForgetInSunshineAsync(); }
@@ -716,14 +716,15 @@ namespace ScarlettHost
             _goes.Unregister(null);
             _look.Dispose();
             _notice?.Dispose();
+            // No handheld starts anything from here on.
+            _server?.Dispose();
+            _discovery?.Dispose();
             // Ending would end the display too; this way the monitors are back before it does.
             Task.Run(() => _display.BringBackAsync("Scarlett Host ends")).Wait(TimeSpan.FromSeconds(4));
             _window?.Dispose();
             _timer.Dispose();
             _tray.Visible = false;
             _tray.Dispose();
-            _server?.Dispose();
-            _discovery?.Dispose();
             base.ExitThreadCore();
         }
     }

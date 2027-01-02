@@ -74,9 +74,17 @@ namespace SetupTest
                 Check("a word after that is answered with gone", await Word() == 410);
             }
 
+            var (one, two) = (HostProtocol.NewId(), HostProtocol.NewId());
+            foreach (var stream in new[] { one, two }) await handheld.AskAsync(HttpMethod.Post, "/v1/launch", new LaunchRequest { Key = "steam:1145360", Width = 1920, Height = 1200, Rate = 120, Stream = stream });
+            await handheld.AskAsync(HttpMethod.Post, "/v1/stream", new StreamWord { Over = true, Stream = one });
+            Check("the end of the game before leaves the next one's display there", Ours() != null);
+            await handheld.AskAsync(HttpMethod.Post, "/v1/stream", new StreamWord { Over = true, Stream = two });
+            Check("and its own end doesn't", AsBefore(), Said(Screens()));
+
             Console.WriteLine("\nSomebody at the PC");
             await Launch(1920, 1200, 120);
             Check("the window says who streams", ui.Until("Test handheld streams on a display of its own", 20));
+            Thread.Sleep(3000);
             Picture("streaming");
             Check("a small window on the other screen says so too", ui.Shows("Test handheld is streaming from this PC"));
             using (var second = new Handheld("Second handheld"))
@@ -150,6 +158,7 @@ namespace SetupTest
                 Check("and somebody is connected to it", ui.Until(() => Since().Contains("CLIENT CONNECTED"), 20));
                 Thread.Sleep(5000);
                 Check("it goes on", !stream.HasExited && Ours() != null);
+                Picture("real-stream");
                 Mark();
                 Check("Bring my screens back, while it streams", ui.Press("Display: Bring my screens back") && ui.Until(() => Ours() == null, 15));
                 Check("the stream goes on, with the normal screen", Takes(screen.Width, screen.Height) && !stream.HasExited, Took());
@@ -221,6 +230,44 @@ namespace SetupTest
             Script(ElevatedScripts.Remove(@"C:\none.exe"));
             Check("also when Scarlett Host is removed", SettingsAt() == @"C:\VirtualDisplayDriver");
             Registry.LocalMachine.DeleteSubKeyTree(DisplayDriver.SettingsKey, false);
+
+            // Two Windows accounts on one PC, and a file of the player's in the helper's folder.
+            string other = "S-1-5-21-1111111111-2222222222-3333333333-1001", conf = Path.Combine(Sunshine, "config"), theirs = Path.Combine(Place, "theirs.txt");
+            bool sunshine = Directory.Exists(Sunshine);
+            Directory.CreateDirectory(conf);
+            int Put(string who) => ElevatedScripts.Read(Script(ElevatedScripts.InstallDisplay(new(zip, DisplayDriver.Sha256(Arm), helper, hash, who)))).Display;
+            string Who()
+            {
+                dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service")!)!;
+                service.Connect();
+                return service.GetFolder(@"\").GetTask(DisplayDriver.Task).GetSecurityDescriptor(5);
+            }
+            Check("installed by itself", Put(player) == 0 && DriverInStore() && Who().Contains(player), Who());
+            Check("again for another account: both may start it", Put(other) == 0 && Who() is var who && who.Contains(player) && who.Contains(other) && who.StartsWith("O:BA"), Who());
+            File.WriteAllText(theirs, "theirs");
+            Script(ElevatedScripts.Remove(@"C:\none.exe"));
+            Check("removed: the driver goes, a file of the player's in that folder stays", !DriverInStore() && File.Exists(theirs) && !File.Exists(HelperFile) && SettingsAt() == null && Registry.LocalMachine.OpenSubKey(DisplayDriver.NotesKey) == null);
+            File.Delete(theirs);
+            Directory.Delete(Place);
+
+            // The driver was in Windows before; and a set-up that was cut short left its signer trusted.
+            var unpacked = Path.Combine(Work, "display-by-hand");
+            System.IO.Compression.ZipFile.ExtractToDirectory(zip, unpacked);
+#pragma warning disable SYSLIB0057
+            using (var signer = new X509Certificate2(X509Certificate.CreateFromSignedFile(Path.Combine(unpacked, "MttVDD.cat"))))
+#pragma warning restore SYSLIB0057
+            using (var store = new X509Store(StoreName.TrustedPublisher, StoreLocation.LocalMachine))
+            {
+                store.Open(OpenFlags.ReadWrite);
+                store.Add(signer);
+            }
+            Run("pnputil.exe", $"/add-driver \"{Path.Combine(unpacked, "MttVDD.inf")}\"");
+            Registry.SetValue(@"HKEY_LOCAL_MACHINE\" + DisplayDriver.NotesKey, DisplayDriver.NoteSigner, 1);
+            Check("as a set-up that was cut short leaves it", DriverInStore() && SignerTrusted());
+            Check("the next one takes the trust away", Put(player) == 0 && !SignerTrusted());
+            Script(ElevatedScripts.Remove(@"C:\none.exe"));
+            Check("a driver that was there before stays when Scarlett Host goes", DriverInStore() && !Directory.Exists(Place));
+            if (!sunshine) Directory.Delete(Sunshine, true);
         }
 
         /// <summary>A picture of every screen, side by side as they stand, for somebody to look at afterwards.</summary>

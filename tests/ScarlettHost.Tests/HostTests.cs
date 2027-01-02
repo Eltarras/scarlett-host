@@ -415,7 +415,7 @@ namespace ScarlettHost.Tests
             var state = State();
             state.Pair(Ally, "Ally", Token, DateTimeOffset.UnixEpoch);
             var pc = new FakePc { Starting = new() };
-            var api = Api(pc, state);
+            var api = new HostApi(pc, state, new PairingManager(state), new RequestGuard(state)) { LaunchWait = TimeSpan.FromMilliseconds(50) };
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             var body = JsonSerializer.SerializeToUtf8Bytes(new LaunchRequest { Key = "steam:1030300" }, Json);
 
@@ -424,6 +424,16 @@ namespace ScarlettHost.Tests
             pc.Starting.SetResult(true);
             Assert.Equal(204, (await first).Status);
             Assert.Single(pc.Launched);
+
+            // Somebody who leaves a start and begins another at once: that waits for the first.
+            pc.Starting = new();
+            api = new HostApi(pc, state, new PairingManager(state), new RequestGuard(state));
+            first = api.HandleAsync(SignedRequest(Ally, Token, now, "POST", "/v1/launch", body, "nonce-03"));
+            var second = api.HandleAsync(SignedRequest(Ally, Token, now, "POST", "/v1/launch", body, "nonce-04"));
+            await Task.Delay(50);
+            Assert.False(second.IsCompleted);
+            pc.Starting.SetResult(true);
+            Assert.Equal((204, 204), ((await first).Status, (await second).Status));
         }
 
         [Fact]

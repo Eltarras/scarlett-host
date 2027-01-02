@@ -125,7 +125,8 @@ keyboard to it. Pair only handhelds you trust, and forget one you lose or give a
   `C:\Program Files\Scarlett Host`, where only administrators can write, and a task that starts it with them (*Scarlett Host
   display*). The task is for your Windows account. It takes a width, a height and a rate, checks them, and can do
   nothing but hold that display, which goes when Scarlett Host ends or the handheld is silent for a minute. The display driver's
-  maker is trusted only while it is installed.
+  maker is trusted only while it is installed. What was installed is noted under `HKEY_LOCAL_MACHINE\SOFTWARE\Scarlett Host`, so that
+  removing takes away only that.
 - **Kept on this PC**, in `%LOCALAPPDATA%\ScarlettHost`: `host.json` (the tokens and Sunshine's login encrypted for your
   Windows account) and `host.log` (no PINs, tokens, passwords or network addresses; your handhelds' names and which games were started
   are in it).

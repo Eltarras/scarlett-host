@@ -67,7 +67,8 @@ namespace ScarlettHost
         /// <summary>Makes the handheld's display the main one, at this mode, with the others there. False when it isn't afterwards.</summary>
         bool MakeMain(DisplayMode mode, IReadOnlyList<MonitorPlace> others);
 
-        void Arrange(IReadOnlyList<MonitorPlace> places);
+        /// <summary>False when Windows didn't take it.</summary>
+        bool Arrange(IReadOnlyList<MonitorPlace> places);
     }
 
     /// <summary>
@@ -84,6 +85,8 @@ namespace ScarlettHost
         private sealed record Session(Holder For, DisplayMode Mode, IMadeDisplay Display)
         {
             public long HeardAt;
+            /// <summary>The stream it is for: another one of the same handheld's can take it over.</summary>
+            public volatile string Stream = "";
         }
 
         private static readonly TimeSpan GoneLimit = TimeSpan.FromSeconds(5), NoteLimit = TimeSpan.FromHours(12);
@@ -117,7 +120,7 @@ namespace ScarlettHost
         public bool HeldByAnother(string clientId) => _session is { } s && s.For.Id != clientId;
 
         /// <summary>Has a display ready for this handheld, or says which one is streamed instead (<see cref="StreamedDisplay"/>). It never throws.</summary>
-        public async Task<string> BeginAsync(PairedClient client, DisplayMode mode)
+        public async Task<string> BeginAsync(PairedClient client, DisplayMode mode, string stream = "")
         {
             await _one.WaitAsync();
             try
@@ -127,6 +130,7 @@ namespace ScarlettHost
                 {
                     if (there.For.Id == client.Id && there.Mode == mode && !there.Display.Gone.IsCompleted)
                     {
+                        there.Stream = stream;
                         Hear(there);
                         return StreamedDisplay.Own;
                     }
@@ -143,7 +147,7 @@ namespace ScarlettHost
                     _log($"no display for {client.Name}: its screen can't be {mode}; the normal screen is streamed");
                     return StreamedDisplay.Failed;
                 }
-                LastFailed = !await MakeAsync(client, mode);
+                LastFailed = !await MakeAsync(client, mode, stream);
                 if (LastFailed) Changed?.Invoke();
                 return LastFailed ? StreamedDisplay.Failed : StreamedDisplay.Own;
             }
@@ -156,9 +160,11 @@ namespace ScarlettHost
             finally { _one.Release(); }
         }
 
-        private async Task<bool> MakeAsync(PairedClient client, DisplayMode mode)
+        private async Task<bool> MakeAsync(PairedClient client, DisplayMode mode, string stream)
         {
-            var before = _pc.Monitors();
+            if (Waits) PutBack();
+            // Still not as they were: how they were is what counts, not how they stand now.
+            var before = _state.Config.MonitorsBefore ?? _pc.Monitors();
             // Kept first: from here on this program may end at any moment.
             Note(before.ToList());
             IMadeDisplay? made = null;
@@ -174,11 +180,11 @@ namespace ScarlettHost
                 {
                     _log($"no display for {client.Name} ({mode}): {(made == null ? "it didn't come" : "it couldn't be made the main one")}; the normal screen is streamed");
                     if (made != null) await TakeAwayAsync(made);
-                    PutBack();
+                    PutBack(again: made != null);
                 }
             }
             if (!main) return false;
-            var session = new Session(new Holder(client.Id, client.Name), mode, made!);
+            var session = new Session(new Holder(client.Id, client.Name), mode, made!) { Stream = stream };
             Hear(session);
             _session = session;
             _log($"{client.Name} has a display of its own: {mode}, beside {before.Count} of this PC's");
@@ -188,9 +194,9 @@ namespace ScarlettHost
         }
 
         /// <summary>The handheld says that it still streams. False when the display isn't its own (any more).</summary>
-        public bool Heard(string clientId)
+        public bool Heard(string clientId, string stream = "")
         {
-            if (_session is not { } s || s.For.Id != clientId || s.Display.Gone.IsCompleted) return false;
+            if (_session is not { } s || s.For.Id != clientId || s.Stream != stream || s.Display.Gone.IsCompleted) return false;
             Hear(s);
             return true;
         }
@@ -201,14 +207,32 @@ namespace ScarlettHost
             session.Display.StillThere();
         }
 
-        /// <summary>The handheld's stream is over, or its game didn't start. One that is being made right now is waited for, and goes too.</summary>
-        public Task OverAsync(string clientId) => EndIfAsync(s => s.For.Id == clientId, "the stream is over", wait: true);
+        /// <summary>
+        /// This stream of the handheld's is over, or its game didn't start; any of them without a name. One that is being made
+        /// right now is waited for, and goes too.
+        /// </summary>
+        public Task OverAsync(string clientId, string? stream = null) => EndIfAsync(s => s.For.Id == clientId && (stream == null || s.Stream == stream), "the stream is over", wait: true);
 
-        /// <summary>Somebody at this PC wants their screens back, or this program ends.</summary>
-        public Task BringBackAsync(string why) => EndIfAsync(_ => true, why);
+        /// <summary>Somebody at this PC wants their screens back, or this program ends. One that is being made right now is waited for, and goes too.</summary>
+        public Task BringBackAsync(string why) => EndIfAsync(_ => true, why, wait: true);
 
-        /// <summary>Called every few seconds while it is there: a handheld that wasn't heard from for a minute is gone.</summary>
-        public Task TickAsync() => EndIfAsync(s => _clock() - Interlocked.Read(ref s.HeardAt) >= (long)HostProtocol.StreamWordLimit.TotalMilliseconds, "the handheld wasn't heard from for a minute");
+        /// <summary>The monitors couldn't be put back yet (Windows doesn't let a program while the PC is locked): <see cref="TickAsync"/> tries again.</summary>
+        public bool Waits => _session == null && _state.Config.MonitorsBefore != null;
+
+        /// <summary>Called every few seconds while it is there, or while the monitors still have to go back: a handheld that wasn't heard from for a minute is gone.</summary>
+        public async Task TickAsync()
+        {
+            if (Waits && _one.Wait(0))
+                try
+                {
+                    if (!Waits) return;
+                    if (DateTimeOffset.UtcNow - _state.Config.MonitorsNotedAt > NoteLimit) Note(null);
+                    else PutBack();
+                }
+                catch (Exception ex) { _log($"the monitors: {ex.GetType().Name}"); }
+                finally { _one.Release(); }
+            await EndIfAsync(s => _clock() - Interlocked.Read(ref s.HeardAt) >= (long)HostProtocol.StreamWordLimit.TotalMilliseconds, "the handheld wasn't heard from for a minute");
+        }
 
         /// <summary>At a start: puts the monitors back that the last run, which was cut short, had moved.</summary>
         public async Task TidyAsync()
@@ -226,6 +250,7 @@ namespace ScarlettHost
                 _log("Scarlett Host ended while a handheld had a display");
                 await Task.Delay(_settle);
                 PutBack();
+                if (Waits) Changed?.Invoke();
             }
             catch (Exception ex) { _log($"the monitors: {ex.GetType().Name}"); }
             finally { _one.Release(); }
@@ -260,15 +285,29 @@ namespace ScarlettHost
             await Task.Delay(_settle);
         }
 
-        private void PutBack()
+        /// <summary>
+        /// The note of how they stood goes only once they do. <paramref name="again"/>: also when they seem to, because places
+        /// that Windows noted but didn't take would come later.
+        /// </summary>
+        private void PutBack(bool again = false)
         {
-            if (_state.Config.MonitorsBefore is { } before && DisplayLayout.PutBack(before, _pc.Monitors()) is { } places)
+            if (_state.Config.MonitorsBefore is { } before)
             {
-                _pc.Arrange(places);
-                _log($"put this PC's {places.Count} monitors back");
+                var now = _pc.Monitors();
+                var places = DisplayLayout.PutBack(before, now) ?? (again && before.ToHashSet().SetEquals(now) ? before : null);
+                if (places is { Count: > 0 })
+                {
+                    bool done = _pc.Arrange(places);
+                    if (!done && !_waited) _log("Windows doesn't let this PC's monitors be put back now: tried again until it does");
+                    _waited = !done;
+                    if (!done) return;
+                    _log($"put this PC's {places.Count} monitors back");
+                }
             }
+            _waited = false;
             Note(null);
         }
+        private bool _waited;
 
         private void Note(List<MonitorPlace>? monitors)
         {

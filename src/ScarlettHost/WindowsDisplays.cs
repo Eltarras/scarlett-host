@@ -109,9 +109,11 @@ namespace ScarlettHost
         public async Task<IMadeDisplay?> MakeAsync(DisplayMode mode)
         {
             var took = Stopwatch.StartNew();
+            object task;
             try
             {
-                if (OurTask() is not { } task) return null;
+                if (OurTask() is not { } found) return null;
+                task = found;
                 // As one argument each, which the task puts in place of its own three.
                 ((dynamic)task).Run(mode.Arguments);
             }
@@ -125,7 +127,14 @@ namespace ScarlettHost
             try
             {
                 using var limit = new CancellationTokenSource(ComeLimit);
-                await pipe.ConnectAsync(limit.Token);
+                while (true)
+                    try
+                    {
+                        await pipe.ConnectAsync(TimeSpan.FromSeconds(3), limit.Token);
+                        break;
+                    }
+                    // Windows starts no second helper while the last one still ends, and says nothing.
+                    catch (TimeoutException) { ((dynamic)task).Run(mode.Arguments); }
                 var answer = new byte[5];
                 await pipe.ReadExactlyAsync(answer, limit.Token);
                 if (answer[0] != 1)
@@ -149,12 +158,27 @@ namespace ScarlettHost
                 log($"the display came after {took.Elapsed.TotalSeconds:0.0} s");
                 return new Made(pipe);
             }
-            catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException || Scheduler(ex))
             {
                 log($"the display's helper didn't answer: {ex.GetType().Name}");
                 return null;
             }
-            finally { if (!came) await pipe.DisposeAsync(); }
+            finally
+            {
+                if (!came)
+                {
+                    await pipe.DisposeAsync();
+                    await GoneAsync();
+                }
+            }
+        }
+
+        /// <summary>Waits until no display of a handheld's is there, and none has come for a second: one that came too late would be the main one under the game.</summary>
+        private static async Task GoneAsync()
+        {
+            var since = Stopwatch.StartNew();
+            for (var all = Stopwatch.StartNew(); since.ElapsedMilliseconds < 1000 && all.Elapsed < TimeSpan.FromSeconds(8); await Task.Delay(100))
+                if (All().Any(m => m.Handhelds && m.On)) since.Restart();
         }
 
         /// <summary>The helper, by the pipe to it. It ends when the pipe does, and the display with it.</summary>
@@ -206,7 +230,7 @@ namespace ScarlettHost
                 bool on = (card.Flags & 1) != 0, handhelds = monitor.Id.Contains(DisplayDriver.MonitorMark, StringComparison.OrdinalIgnoreCase);
                 var mode = Mode();
                 if (on && !EnumDisplaySettings(card.Name, -1, ref mode)) on = false;
-                if (!on && !handhelds) continue;
+                if (!on && monitor.Id.Length == 0) continue;
                 all.Add(new Shown(card.Name, handhelds, on, new MonitorPlace(monitor.Id.Length > 0 ? monitor.Id : card.Name, mode.X, mode.Y, (int)mode.Width, (int)mode.Height, (int)mode.Rate, (card.Flags & 4) != 0)));
             }
         }
@@ -227,20 +251,19 @@ namespace ScarlettHost
             return false;
         }
 
-        public void Arrange(IReadOnlyList<MonitorPlace> places)
+        public bool Arrange(IReadOnlyList<MonitorPlace> places)
         {
             Put(places);
-            int applied = ChangeDisplaySettingsEx(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
-            if (applied != 0) log($"Windows didn't take the monitors' places ({applied})");
+            return ChangeDisplaySettingsEx(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero) == 0;
         }
 
         private static void Put(IReadOnlyList<MonitorPlace> places)
         {
             var now = All();
-            // The main one first: the others' places count from it.
+            // The main one first: the others' places count from it. One that Windows turned off for the handheld's display ("Second screen only") is turned on with its mode.
             foreach (var place in places.OrderByDescending(p => p.Main))
                 if (now.FirstOrDefault(m => m.At.Id == place.Id) is { } monitor)
-                    Set(monitor.Name, place.X, place.Y, place.Main ? new DisplayMode(place.Width, place.Height, place.Rate) : null, place.Main);
+                    Set(monitor.Name, place.X, place.Y, place.Main || !monitor.On ? new DisplayMode(place.Width, place.Height, place.Rate) : null, place.Main);
         }
 
         /// <summary>Noted for when everything is applied at once. Without a mode it keeps its own.</summary>

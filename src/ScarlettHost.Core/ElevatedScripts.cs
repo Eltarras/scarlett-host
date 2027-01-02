@@ -104,6 +104,19 @@ namespace ScarlettHost
         /// <summary>Scarlett Host's folder in Program Files, which only the helper is in.</summary>
         private const string DisplayFolder = "$place = $files + '\\" + DisplayDriver.Folder + "'; ";
         private const string Settings = @"'HKEY_LOCAL_MACHINE\" + DisplayDriver.SettingsKey + "', '" + DisplayDriver.SettingsValue + "'";
+        /// <summary>
+        /// <c>Note</c> and <c>Noted</c>: what this put on the PC (<see cref="DisplayDriver.NotesKey"/>). <c>Infs</c>: the names of the drivers in Windows
+        /// whose .inf has this hash; Windows keeps them as oem1.inf and so on. <c>Distrust</c>: the driver's signer is no
+        /// longer trusted, when a script that was cut short left it so.
+        /// </summary>
+        private const string Notes =
+            "$notes = 'HKEY_LOCAL_MACHINE\\" + NotesKey + "'; function Note([string]$n, $v) { [Microsoft.Win32.Registry]::SetValue($notes, $n, $v) }; function Noted([string]$n) { return [Microsoft.Win32.Registry]::GetValue($notes, $n, $null) }; "
+            + "function Forget([string]$n) { $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('" + NotesKey + "', $true); if ($k) { $k.DeleteValue($n, $false); $k.Close() } }; "
+            + "function Infs([string]$hash) { foreach ($i in [IO.Directory]::GetFiles([Environment]::GetFolderPath('Windows') + '\\INF', 'oem*.inf')) { try { if ((Hash $i) -eq $hash) { [IO.Path]::GetFileName($i) } } catch { } } }; "
+            + "function Distrust { if (Noted '" + DisplayDriver.NoteSigner + "') { $t = New-Object Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'LocalMachine'); $t.Open('ReadWrite'); "
+            + "foreach ($c in @($t.Certificates.Find('FindByThumbprint', '" + DisplayDriver.Signer + "', $false))) { $t.Remove($c) }; $t.Close(); Forget '" + DisplayDriver.NoteSigner + "' } }; ";
+        /// <summary>As PowerShell's text in single quotes has it.</summary>
+        private const string NotesKey = DisplayDriver.NotesKey;
         private const string Scheduler = "$tasks = New-Object -ComObject Schedule.Service; $tasks.Connect(); $root = $tasks.GetFolder('\\'); ";
 
         /// <summary>The configuration's line that says which display Sunshine streams, as <c>$text</c> has it: only its value.</summary>
@@ -122,24 +135,27 @@ namespace ScarlettHost
         {
             if (!IsHash(parts.DriverSha256) || !IsHash(parts.HelperSha256)) throw new ArgumentException("Not a SHA-256.", nameof(parts));
             if (!parts.Player.StartsWith("S-1-", StringComparison.Ordinal) || parts.Player.Length > 184 || !parts.Player[4..].All(c => char.IsAsciiDigit(c) || c == '-')) throw new ArgumentException("Not an account.", nameof(parts));
-            return "$told = $false; try { " + DisplayFolder + Taken
+            return "$told = $false; try { " + DisplayFolder + Notes + "Distrust; " + Taken
                 + $"if ($taken) {{ $dsp = {DisplayTaken} }} else {{ $zip = $dir + '\\display.zip'; $exe = $dir + '\\{DisplayDriver.Helper}'; [IO.File]::Copy({Quote(parts.Driver)}, $zip); [IO.File]::Copy({Quote(parts.Helper)}, $exe); $sig = $null; "
                 + $"if ((Hash $zip) -eq '{parts.DriverSha256.ToUpperInvariant()}' -and (Hash $exe) -eq '{parts.HelperSha256.ToUpperInvariant()}') {{ Add-Type -AssemblyName System.IO.Compression.FileSystem; "
                 + "[IO.Compression.ZipFile]::ExtractToDirectory($zip, $dir + '\\display'); $sig = Get-AuthenticodeSignature -LiteralPath ($dir + '\\display\\MttVDD.cat') }; "
                 + $"if ($sig -eq $null -or $sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne '{DisplayDriver.Signer}') {{ $dsp = {DisplayNotGenuine} }} else {{ "
                 + "$store = New-Object Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'LocalMachine'); $store.Open('ReadWrite'); "
                 + $"$known = $store.Certificates.Find('FindByThumbprint', '{DisplayDriver.Signer}', $false).Count -gt 0; "
-                + "try { if (-not $known) { $store.Add($sig.SignerCertificate) }; $put = Run ($sys + '\\pnputil.exe') ('/add-driver ' + $q + $dir + '\\display\\MttVDD.inf' + $q) 120 } "
-                + "finally { if (-not $known) { $store.Remove($sig.SignerCertificate) }; $store.Close() }; "
+                + $"Note '{DisplayDriver.NoteSetUp}' 1; $inf = Hash ($dir + '\\display\\MttVDD.inf'); if (@(Infs $inf).Length -eq 0) {{ Note '{DisplayDriver.NoteDriver}' $inf }}; "
+                + $"try {{ if (-not $known) {{ Note '{DisplayDriver.NoteSigner}' 1; $store.Add($sig.SignerCertificate) }}; $put = Run ($sys + '\\pnputil.exe') ('/add-driver ' + $q + $dir + '\\display\\MttVDD.inf' + $q) 120 }} "
+                + $"finally {{ if (-not $known) {{ $store.Remove($sig.SignerCertificate); Forget '{DisplayDriver.NoteSigner}' }}; $store.Close() }}; "
                 + $"if (@(0, 259, 3010) -notcontains $put) {{ $dsp = {DisplayFailed} }} else {{ " + Scheduler
                 + EndHelper
                 + "[void][IO.Directory]::CreateDirectory($place); "
                 + $"for ($n = 0; ; $n++) {{ try {{ [IO.File]::Copy($exe, $place + '\\{DisplayDriver.Helper}', $true); break }} catch {{ if ($n -ge 10) {{ throw }}; [Threading.Thread]::Sleep(500) }} }}; "
                 + $"[Microsoft.Win32.Registry]::SetValue({Settings}, $place); "
+                // Players who could start it before still can: one PC, several Windows accounts. Made anew, so that it is the administrators' own whoever made one of this name.
+                + $"$may = @('{parts.Player}'); try {{ foreach ($m in [Text.RegularExpressions.Regex]::Matches($root.GetTask('{DisplayDriver.Task}').GetSecurityDescriptor(4), 'S-1-(5-21|12-1)-[0-9-]+')) {{ $may += $m.Value }}; $root.DeleteTask('{DisplayDriver.Task}', 0) }} catch {{ }}; "
                 + "$task = $tasks.NewTask(0); $task.RegistrationInfo.Description = 'Makes the display a handheld streams from, for Scarlett Host.'; $task.Principal.UserId = 'S-1-5-18'; $task.Principal.LogonType = 5; $task.Principal.RunLevel = 1; "
                 + "$set = $task.Settings; $set.AllowDemandStart = $true; $set.DisallowStartIfOnBatteries = $false; $set.StopIfGoingOnBatteries = $false; $set.ExecutionTimeLimit = 'PT0S'; $set.MultipleInstances = 2; "
                 + $"$act = $task.Actions.Create(0); $act.Path = $place + '\\{DisplayDriver.Helper}'; $act.Arguments = '$(Arg0) $(Arg1) $(Arg2)'; "
-                + $"[void]$root.RegisterTaskDefinition('{DisplayDriver.Task}', $task, 6, 'S-1-5-18', $null, 5, 'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;{parts.Player})'); "
+                + $"[void]$root.RegisterTaskDefinition('{DisplayDriver.Task}', $task, 6, 'S-1-5-18', $null, 5, 'O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)' + [string]::Join('', @($may | Select-Object -Unique | ForEach-Object {{ '(A;;GRGX;;;' + $_ + ')' }}))); "
                 + "$conf = $files + '\\Sunshine\\config\\sunshine.conf'; $text = ''; if ([IO.File]::Exists($conf)) { $text = [IO.File]::ReadAllText($conf) }; " + Chosen
                 + $"if ($chosen -eq '') {{ $text = {WithoutChosen} + 'output_name = {DisplayDriver.SunshineId}' + [Environment]::NewLine; [IO.File]::WriteAllText($conf, $text.TrimStart()); $told = $true }} "
                 + $"elseif ($chosen -ne '{DisplayDriver.SunshineId}') {{ $dsp = {DisplayAnotherChosen} }} }} }} }} }} catch {{ $dsp = {DisplayFailed} }}; ";
@@ -162,14 +178,19 @@ namespace ScarlettHost
         /// are its own, and the driver unless another program has it. What can't go doesn't stop the rest.
         /// </summary>
         private const string RemoveDisplay =
-            DisplayFolder + "if ([IO.Directory]::Exists($place)) { try { " + Taken + "} catch { $taken = $true }; "
+            DisplayFolder + Notes + "if (Noted '" + DisplayDriver.NoteSetUp + "') { try { " + Taken + "} catch { $taken = $true }; try { Distrust } catch { }; "
             + "try { " + Scheduler + EndHelper + "$root.DeleteTask('" + DisplayDriver.Task + "', 0) } catch { }; "
-            + "if (-not $taken) { try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree('" + DisplayDriver.SettingsKey + "', $false) } catch { }; "
+            // Only its own value: another program may keep more there.
+            + "if (-not $taken) { try { $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('" + DisplayDriver.SettingsKey + "', $true); if ($k) { $k.DeleteValue('" + DisplayDriver.SettingsValue + "', $false); $left = $k.ValueCount + $k.SubKeyCount; $k.Close(); "
+            + "if ($left -eq 0) { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey('" + DisplayDriver.SettingsKey + "', $false) } } } catch { }; "
             + "[void](Run ($sys + '\\pnputil.exe') ('/remove-device ' + $q + '" + DisplayDriver.Device + "' + $q) 60); "
-            + "try { foreach ($p in @(Get-WindowsDriver -Online | Where-Object { [IO.Path]::GetFileName($_.OriginalFileName) -eq 'MttVDD.inf' })) { [void](Run ($sys + '\\pnputil.exe') ('/delete-driver ' + $p.Driver + ' /uninstall') 120) } } catch { } }; "
+            // Only the driver this brought. Not by Get-WindowsDriver, which would run what it puts into the player's own folder for temporary files.
+            + "$inf = Noted '" + DisplayDriver.NoteDriver + "'; if ($inf) { foreach ($i in @(Infs $inf)) { [void](Run ($sys + '\\pnputil.exe') ('/delete-driver ' + $i + ' /uninstall') 120) } } }; "
             + "try { $conf = $files + '\\Sunshine\\config\\sunshine.conf'; if ([IO.File]::Exists($conf)) { $text = [IO.File]::ReadAllText($conf); " + Chosen
             + "if ($chosen -eq '" + DisplayDriver.SunshineId + "') { $text = " + WithoutChosen + "; [IO.File]::WriteAllText($conf, $text.TrimStart()) } } } catch { }; "
-            + "for ($n = 0; $n -lt 10; $n++) { try { [IO.Directory]::Delete($place, $true); break } catch { [Threading.Thread]::Sleep(500) } } }; ";
+            // Its own two files, and the folder when nothing else is in it: somebody may keep the program itself there.
+            + "foreach ($f in @('" + DisplayDriver.Helper + "', '" + DisplayDriver.SettingsFile + "')) { for ($n = 0; $n -lt 10; $n++) { try { [IO.File]::Delete($place + '\\' + $f); break } catch { [Threading.Thread]::Sleep(500) } } }; "
+            + "try { [IO.Directory]::Delete($place, $false) } catch { }; [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree('" + NotesKey + "', $false) }; ";
 
         private static bool IsHash(string text) => text.Length == 64 && text.All(char.IsAsciiHexDigit);
 

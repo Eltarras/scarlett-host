@@ -28,8 +28,8 @@ namespace ScarlettHost
         /// <summary>The device the helper makes, which is only there while it runs; and what a program that installs the driver for good calls its own.</summary>
         public const string Device = @"SWD\ScarlettHost\Display", OthersDevice = @"Root\MttVDD";
 
-        /// <summary>The driver's own file once a display was made with it, in Windows' system folder; and a part of its monitor's name in Windows.</summary>
-        public const string DriverFile = @"drivers\UMDF\MttVDD.dll", MonitorMark = "#MTT1337#";
+        /// <summary>A part of its monitor's name in Windows.</summary>
+        public const string MonitorMark = "#MTT1337#";
 
         /// <summary>
         /// What Sunshine calls that monitor ("device_id"). Sunshine makes it from the monitor's own data and from where it hangs,
@@ -39,5 +39,11 @@ namespace ScarlettHost
 
         /// <summary>The helper that holds the display (src/ScarlettHost.Display): its folder in Program Files, its file, its task and its pipe.</summary>
         public const string Folder = "Scarlett Host", Helper = "ScarlettHostDisplay.exe", Task = "Scarlett Host display", Pipe = "ScarlettHostDisplay";
+
+        /// <summary>
+        /// What was put on this PC, for the removal, where only an administrator can write: that the set-up began, the hash of
+        /// the driver's .inf when this brought it into Windows, and that its signer is trusted just now.
+        /// </summary>
+        public const string NotesKey = @"SOFTWARE\Scarlett Host", NoteSetUp = "Display", NoteDriver = "Driver", NoteSigner = "Signer";
     }
 }

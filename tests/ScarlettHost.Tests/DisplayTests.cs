@@ -51,26 +51,29 @@ namespace ScarlettHost.Tests
             public DisplaySetUp How = DisplaySetUp.Ready;
             public List<MonitorPlace> Own = new() { Desk, Side };
             public Made? There, Last;
-            public bool Comes = true, TakesMain = true, WindowsPutsBack;
+            public bool Comes = true, TakesMain = true, Locked;
             public Exception? Fails;
+            public TaskCompletionSource? Coming;
             public int Arranged, MadeCount;
             public Task<DisplaySetUp> SetUpAsync() => Task.FromResult(How);
             public IReadOnlyList<MonitorPlace> Monitors() => Own.ToArray();
-            public Task<IMadeDisplay?> MakeAsync(DisplayMode mode)
+            public async Task<IMadeDisplay?> MakeAsync(DisplayMode mode)
             {
                 MadeCount++;
                 if (Fails != null) throw Fails;
-                return Task.FromResult<IMadeDisplay?>(Comes ? Last = There = new Made(this) : null);
+                if (Coming != null) await Coming.Task;
+                return Comes ? Last = There = new Made(this) : null;
             }
             public bool MakeMain(DisplayMode mode, IReadOnlyList<MonitorPlace> others)
             {
                 Own = others.ToList();
                 return TakesMain;
             }
-            public void Arrange(IReadOnlyList<MonitorPlace> places)
+            public bool Arrange(IReadOnlyList<MonitorPlace> places)
             {
                 Arranged++;
-                Own = places.ToList();
+                if (!Locked) Own = places.ToList();
+                return !Locked;
             }
         }
 
@@ -267,6 +270,18 @@ namespace ScarlettHost.Tests
             Assert.True(there); // before the game
             Assert.Equal(204, (await Ask(Ally, "/v1/stream", new StreamWord())).Item1);
 
+            // The next game of the same handheld takes the display over; then the end of the stream before arrives.
+            string one = HostProtocol.NewId(), two = HostProtocol.NewId();
+            LaunchRequest Named(string stream) => new() { Key = "steam:1", Width = 1920, Height = 1200, Rate = 120, Stream = stream };
+            await Ask(Ally, "/v1/launch", Named(one));
+            await Ask(Ally, "/v1/launch", Named(two));
+            Assert.Equal(1, _pc.MadeCount);
+            Assert.Equal(204, (await Ask(Ally, "/v1/stream", new StreamWord { Over = true, Stream = one })).Item1);
+            Assert.NotNull(display.For);
+            Assert.Equal(410, (await Ask(Ally, "/v1/stream", new StreamWord { Stream = one })).Item1); // and nobody goes on for it
+            Assert.Equal(204, (await Ask(Ally, "/v1/stream", new StreamWord { Stream = two })).Item1);
+            await Ask(Ally, "/v1/launch", sized);
+
             // Another one meanwhile: refused, and its game isn't started.
             games = 0;
             Assert.Equal(409, (await Ask(Go, "/v1/launch", sized)).Item1);
@@ -363,6 +378,46 @@ namespace ScarlettHost.Tests
         }
 
         [Fact]
+        public async Task ALockedPcGetsItsMonitorsBackOnceWindowsLetsThem()
+        {
+            var state = State();
+            var display = Display(state);
+            await display.BeginAsync(Ally, Full);
+            _pc.Locked = true;
+            await display.OverAsync(Ally.Id);
+            Assert.True(display.Waits);
+            await display.TickAsync();
+            Assert.True(display.Waits);
+            Assert.Equal(new[] { Desk, Side }, State().Config.MonitorsBefore!); // still on the disk
+            Assert.Single(_log, l => l.Contains("tried again"));
+
+            // Another stream before that: how they stood first is what counts.
+            await display.BeginAsync(Ally, Full);
+            Assert.False(display.Waits);
+            await display.OverAsync(Ally.Id);
+            _pc.Locked = false;
+            await display.TickAsync();
+            Assert.False(display.Waits);
+            AsBefore(state);
+        }
+
+        [Fact]
+        public async Task ScreensWantedBackWhileTheDisplayIsMadeComeBackToo()
+        {
+            var state = State();
+            var display = Display(state);
+            _pc.Coming = new();
+            var made = display.BeginAsync(Ally, Full);
+            var back = display.BringBackAsync("Scarlett Host ends");
+            Assert.False(back.IsCompleted);
+            _pc.Coming.SetResult();
+            await made;
+            await back;
+            Assert.Null(display.For);
+            AsBefore(state);
+        }
+
+        [Fact]
         public async Task ANoteFromLongAgoIsForgotten()
         {
             await Display(State()).BeginAsync(Ally, Full);
@@ -419,16 +474,20 @@ namespace ScarlettHost.Tests
         {
             var script = ElevatedScripts.InstallDisplay(Parts());
             int copied = script.IndexOf("O''Neil\\d.zip", StringComparison.Ordinal), hashed = script.IndexOf(DisplayDriver.Sha256(false).ToUpperInvariant(), StringComparison.Ordinal),
-                signed = script.IndexOf(DisplayDriver.Signer, StringComparison.Ordinal), installed = script.IndexOf("/add-driver", StringComparison.Ordinal);
+                signed = script.IndexOf("-ne '" + DisplayDriver.Signer, StringComparison.Ordinal), installed = script.IndexOf("/add-driver", StringComparison.Ordinal);
             Assert.True(copied > 0 && copied < hashed && hashed < signed && signed < installed);
             Assert.Equal(2, script.Split("O''Neil").Length - 1); // the player's files are only ever copied from
-            Assert.Contains($"(A;;GRGX;;;{Player})", script);
+            Assert.Contains($"$may = @('{Player}')", script);
+            Assert.Contains("'(A;;GRGX;;;'", script);
+            Assert.Contains("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)", script);
             Assert.Contains("$store.Remove(", script); // the signer isn't left trusted
             Assert.Contains($"output_name = {DisplayDriver.SunshineId}", script);
             var all = ElevatedScripts.InstallSunshine("s.msi", SunshineRelease.Sha256(false), "user", "pw", "driver.exe", Parts());
             Assert.Contains("/add-driver", all);
             Assert.True(all.Length < 16000, $"{all.Length}");
-            Assert.True(ElevatedScripts.Remove(@"C:\x.exe").Length < 8000);
+            var remove = ElevatedScripts.Remove(@"C:\x.exe");
+            Assert.True(remove.Length < 9000, $"{remove.Length}");
+            Assert.DoesNotContain("Get-WindowsDriver", remove); // it runs what it puts where the player's programs can write
         }
 
         [Fact]

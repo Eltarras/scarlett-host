@@ -47,8 +47,11 @@ namespace ScarlettHost
         private readonly RequestGuard _guard;
         private readonly Action<string> _log;
         private readonly HandheldDisplay? _display;
-        /// <summary>One game is started, and one Moonlight paired, at a time: a second request meanwhile is refused.</summary>
+        /// <summary>One game is started, and one Moonlight paired, at a time: a second start waits, a second pairing is refused.</summary>
         private readonly SemaphoreSlim _launching = new(1, 1), _enginePairing = new(1, 1);
+
+        /// <summary>How long a start waits for the one before it: longer than a display that doesn't come takes, and less than the handheld waits.</summary>
+        public TimeSpan LaunchWait { get; init; } = TimeSpan.FromSeconds(25);
 
         public HostApi(IHostPc pc, HostState state, PairingManager pairing, RequestGuard guard, Action<string>? log = null, HandheldDisplay? display = null)
         {
@@ -158,7 +161,8 @@ namespace ScarlettHost
                         _log($"{client.Name} asked for a game this PC doesn't have");
                         return HttpResponseData.Empty(404);
                     }
-                    if (!_launching.Wait(0)) return HttpResponseData.Empty(429);
+                    // One at a time. Somebody who left a start and begins another waits for the first, whose display may just be coming.
+                    if (!await _launching.WaitAsync(LaunchWait)) return HttpResponseData.Empty(429);
                     try
                     {
                         // Its game would start on the display of the one that streams.
@@ -169,7 +173,7 @@ namespace ScarlettHost
                         }
                         // Before the game, which opens on whatever is the main display then. An older Scarlett doesn't say how big its screen is.
                         string? display = null;
-                        if (_display != null && launch is not { Width: 0, Height: 0 }) display = await _display.BeginAsync(client, new DisplayMode(launch.Width, launch.Height, launch.Rate));
+                        if (_display != null && launch is not { Width: 0, Height: 0 }) display = await _display.BeginAsync(client, new DisplayMode(launch.Width, launch.Height, launch.Rate), Name(launch.Stream));
                         else if (_display != null) await _display.OverAsync(client.Id);
                         bool started = await _pc.LaunchAsync(game.Key);
                         _log($"{client.Name} asked for {game.Key}: {(started ? "started" : "couldn't be started")}");
@@ -181,8 +185,8 @@ namespace ScarlettHost
                 case "/v1/stream":
                 {
                     if (Read<StreamWord>(request) is not { } word) return HttpResponseData.Empty(400);
-                    if (word.Over && _display != null) await _display.OverAsync(client.Id);
-                    return HttpResponseData.Empty(word.Over || _display?.Heard(client.Id) == true ? 204 : 410);
+                    if (word.Over && _display != null) await _display.OverAsync(client.Id, Name(word.Stream));
+                    return HttpResponseData.Empty(word.Over || _display?.Heard(client.Id, Name(word.Stream)) == true ? 204 : 410);
                 }
                 case "/v1/engine/pair":
                 {
@@ -219,6 +223,8 @@ namespace ScarlettHost
                 || h.StartsWith("Sec-", StringComparison.OrdinalIgnoreCase))) return true;
             return r.Header("Host") is not { } host || !IPEndPoint.TryParse(host, out _);
         }
+
+        private static string Name(string? stream) => HostProtocol.IsId(stream) ? stream! : "";
 
         private static string Known(string path) => path.StartsWith("/v1/", StringComparison.Ordinal) && path.Length < 32 && path.All(c => char.IsAsciiLetterOrDigit(c) || c == '/') ? path : "a request";
 
