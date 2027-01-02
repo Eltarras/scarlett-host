@@ -150,6 +150,19 @@ namespace ScarlettHost
                 && driver.ValueKind == JsonValueKind.Object && driver.TryGetProperty("installed", out var installed) && installed.ValueKind == JsonValueKind.True;
         }
 
+        /// <summary>What Sunshine says about ViGEmBus, for the log.</summary>
+        public async Task<string> SeesDriverAsync(CancellationToken ct)
+        {
+            using var response = await _http.GetAsync("/api/virtual-input/status", ct);
+            if (!response.IsSuccessStatusCode) return "Sunshine doesn't say whether it sees the controller driver";
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("vigembus", out var driver) || driver.ValueKind != JsonValueKind.Object)
+                return "Sunshine doesn't say whether it sees the controller driver";
+            bool Is(string name) => driver.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+            return !Is("installed") ? "Sunshine doesn't see the controller driver"
+                : $"Sunshine sees the controller driver{(Text(driver, "version") is { Length: > 0 } version ? " " + version : "")}{(Is("version_compatible") ? "" : ", which is too old for it")}";
+        }
+
         /// <summary>Has Sunshine forget every Moonlight whose name holds this tag (<see cref="PairedClient.EngineTag"/>). True when none is left.</summary>
         public async Task<bool> ForgetAsync(string tag, CancellationToken ct)
         {

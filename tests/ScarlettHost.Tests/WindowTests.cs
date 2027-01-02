@@ -20,9 +20,9 @@ namespace ScarlettHost.Tests
         [Fact]
         public void ANewPcIsToldEachStepWithItsButton()
         {
-            Assert.Equal(new[] { HostAction.SetUpStreaming, HostAction.AllowOnNetwork, HostAction.GetControllerDriver, HostAction.StartWithWindows }, HostChecks.For(New).Select(c => c.Action));
-            Assert.All(HostChecks.For(New), c => Assert.NotNull(c.Button));
-            Assert.Equal("Not ready yet: 3 steps left.", HostChecks.Headline(New)); // starting with Windows is up to the player
+            Assert.Equal(new[] { HostAction.SetUpStreaming, HostAction.AllowOnNetwork, HostAction.None, HostAction.StartWithWindows }, HostChecks.For(New).Select(c => c.Action));
+            Assert.All(HostChecks.For(New), c => Assert.Equal(c.Action == HostAction.None, c.Button == null));
+            Assert.Equal("Not ready yet: 2 steps left.", HostChecks.Headline(New)); // the driver comes with Sunshine, and starting with Windows is up to the player
         }
 
         [Fact]
@@ -32,6 +32,31 @@ namespace ScarlettHost.Tests
             Assert.Equal("Ready. Pair a handheld to start playing.", HostChecks.Headline(Done));
             Assert.Equal("Ready to stream.", HostChecks.Headline(Done with { Handhelds = 1 }));
             Assert.Equal("Almost ready: one step left.", HostChecks.Headline(Done with { ControllerReady = false }));
+        }
+
+        [Fact]
+        public void TheControllerDriverIsNamedBeforeItIsInstalledWithSunshine()
+        {
+            Assert.Contains("ViGEmBus", Line(New, "Streaming").Detail);
+            Assert.Contains("along with Sunshine", Line(New, "Controller").Detail);
+            // One that is here isn't installed again.
+            Assert.DoesNotContain("ViGEmBus", Line(New with { ControllerReady = true }, "Streaming").Detail);
+            Assert.DoesNotContain("ViGEmBus", Line(New with { ControllerWaits = true }, "Streaming").Detail);
+        }
+
+        [Fact]
+        public void ASunshineWithoutTheDriverGetsItFromTheControllersOwnLine()
+        {
+            var without = Done with { ControllerReady = false };
+            var line = Line(without, "Controller");
+            Assert.Equal((CheckState.ToDo, HostAction.InstallController, "Install"), (line.State, line.Action, line.Button));
+            line = Line(without with { ControllerProblem = "It was declined." }, "Controller");
+            Assert.Equal((CheckState.Problem, "It was declined.", HostAction.InstallController, "Try again"), (line.State, line.Detail, line.Action, line.Button));
+            Assert.True((without with { ControllerProblem = "x" }).StreamingReady); // Sunshine is set up all the same
+            Assert.Equal((CheckState.Busy, (string?)null), (Line(without with { ControllerBusy = "Installing…" }, "Controller").State, Line(without with { ControllerBusy = "Installing…" }, "Controller").Button));
+            line = Line(without with { ControllerWaits = true }, "Controller");
+            Assert.Equal((CheckState.ToDo, HostAction.None), (line.State, line.Action));
+            Assert.Contains("Restart this PC", line.Detail);
         }
 
         [Fact]

@@ -10,6 +10,8 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <!-- To plug a controller into the driver as Sunshine does. In this test only, not in the program. -->
+    <PackageReference Include="Nefarius.ViGEm.Client" Version="1.21.256" />
     <ProjectReference Include="../../src/ScarlettHost.Core/ScarlettHost.Core.csproj" />
   </ItemGroup>
 </Project>

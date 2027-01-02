@@ -15,13 +15,16 @@ namespace ScarlettHost
     /// <summary>
     /// Sets up Sunshine, which streams this PC's picture to Moonlight on the handheld. Not installed: the pinned release is
     /// downloaded, checked, and installed with one administrator approval (<see cref="ElevatedScripts.InstallSunshine"/>),
-    /// with an API login Scarlett Host makes and keeps. Already installed (by the player): they sign in once with the login
+    /// with an API login Scarlett Host makes and keeps, and with the controller driver (ViGEmBus) when this PC has none. Already installed (by the player): they sign in once with the login
     /// they gave Sunshine, so Scarlett Host can pair handhelds with it.
     /// </summary>
     internal static class SunshineSetup
     {
-        /// <summary>How setting it up went; with neither, the player closed the sign-in.</summary>
-        public sealed record Outcome(bool Ready, string? Why = null);
+        /// <summary>
+        /// How setting it up went; with neither, the player closed the sign-in. <paramref name="Driver"/> is why the controller
+        /// driver isn't here though it was to be, which doesn't stop the rest.
+        /// </summary>
+        public sealed record Outcome(bool Ready, string? Why = null, string? Driver = null);
 
         /// <summary>How long Sunshine gets to answer once it is installed: it looks for controllers and encoders first.</summary>
         private static readonly TimeSpan AnswerLimit = TimeSpan.FromSeconds(100);
@@ -44,12 +47,11 @@ namespace ScarlettHost
                 return await AskForLoginAsync(state, pc, owner, say, log);
             }
 
-            var msi = Path.Combine(folder, $"Sunshine-{Guid.NewGuid():N}.msi");
+            string msi = Path.Combine(folder, $"Sunshine-{Guid.NewGuid():N}.msi"), driver = Path.Combine(folder, $"ViGEmBus-{Guid.NewGuid():N}.exe");
             try
             {
                 say("Downloading Sunshine…");
-                using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-                http.DefaultRequestHeaders.UserAgent.ParseAdd("ScarlettHost/1.0");
+                using var http = Web();
                 var bytes = await Download.ReadAsync(http, SunshineRelease.InstallerUrl(IsArm), SunshineRelease.MaxBytes, percent => say($"Downloading Sunshine… {percent} %"), CancellationToken.None);
                 if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(SunshineRelease.Sha256(IsArm), StringComparison.OrdinalIgnoreCase))
                 {
@@ -57,16 +59,20 @@ namespace ScarlettHost
                     return new(false, NotGenuine);
                 }
                 await File.WriteAllBytesAsync(msi, bytes);
+                bool wanted = !pc.ControllerReady && !WindowsPc.DriverInstalled;
+                var driverWhy = wanted ? await DownloadDriverAsync(http, driver, say, log) : null;
+                bool both = wanted && driverWhy == null;
 
                 // On a command line, which other programs can see and Windows may note in its event log: it isn't taken for the
                 // login, and is replaced as soon as Sunshine answers (at the next start, if it doesn't in time).
                 var first = SunshineRelease.NewPassword();
-                say("Installing Sunshine… Windows asks for your approval first.");
-                if (await ElevatedAsync(ElevatedScripts.InstallSunshine(msi, SunshineRelease.Sha256(IsArm), SunshineRelease.User, first)) is not { } exit)
+                say(both ? "Installing Sunshine and the controller driver (ViGEmBus)… Windows asks for your approval first." : "Installing Sunshine… Windows asks for your approval first.");
+                if (await ElevatedAsync(ElevatedScripts.InstallSunshine(msi, SunshineRelease.Sha256(IsArm), SunshineRelease.User, first, both ? driver : null)) is not { } ended)
                 {
                     log("Sunshine: administrator approval declined");
                     return new(false, "Sunshine wasn't installed: Windows' question for approval was declined.");
                 }
+                var (exit, driverExit) = ElevatedScripts.Read(ended);
                 if (exit != 0) log($"Sunshine: the installation ended with {exit}");
                 if (exit is not (0 or ElevatedScripts.ServiceExit))
                     return new(false, exit switch
@@ -76,8 +82,9 @@ namespace ScarlettHost
                         _ => "Sunshine's installer failed. Restart this PC, then try again.",
                     });
 
+                if (both) driverWhy = DriverWhy(driverExit, log);
                 state.SetFirstLogin(first);
-                return await FinishAsync(state, first, say, log);
+                return await FinishAsync(state, first, say, log) with { Driver = driverWhy };
             }
             catch (InvalidDataException) { return new(false, NotGenuine); }
             catch (HttpRequestException ex)
@@ -92,8 +99,70 @@ namespace ScarlettHost
             }
             finally
             {
-                try { File.Delete(msi); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                Delete(msi);
+                Delete(driver);
             }
+        }
+
+        /// <summary>
+        /// Installs the controller driver for a Sunshine that is here already, after one administrator approval. Why it didn't
+        /// work, or null when it did.
+        /// </summary>
+        public static async Task<string?> InstallDriverAsync(string folder, Action<string> say, Action<string> log)
+        {
+            var driver = Path.Combine(folder, $"ViGEmBus-{Guid.NewGuid():N}.exe");
+            try
+            {
+                using var http = Web();
+                if (await DownloadDriverAsync(http, driver, say, log) is { } why) return why;
+                say("Installing the controller driver (ViGEmBus)… Windows asks for your approval first.");
+                if (await ElevatedAsync(ElevatedScripts.InstallDriver(driver)) is { } exit) return DriverWhy(ElevatedScripts.Read(exit) is (0, var its) ? its : ElevatedScripts.DriverFailed, log);
+                log("the controller driver: administrator approval declined");
+                return "The controller driver wasn't installed: Windows' question for approval was declined.";
+            }
+            finally { Delete(driver); }
+        }
+
+        /// <summary>Downloads the controller driver's installer to this file and checks it. Why it isn't there, or null.</summary>
+        private static async Task<string?> DownloadDriverAsync(HttpClient http, string file, Action<string> say, Action<string> log)
+        {
+            say("Downloading the controller driver…");
+            try
+            {
+                var bytes = await Download.ReadAsync(http, ControllerDriver.InstallerUrl, ControllerDriver.MaxBytes, percent => say($"Downloading the controller driver… {percent} %"), CancellationToken.None);
+                if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(ControllerDriver.Sha256, StringComparison.OrdinalIgnoreCase)) return DriverWhy(ElevatedScripts.DriverNotGenuine, log);
+                await File.WriteAllBytesAsync(file, bytes);
+                return null;
+            }
+            catch (InvalidDataException) { return DriverWhy(ElevatedScripts.DriverNotGenuine, log); }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException)
+            {
+                log($"the controller driver: {ex.GetType().Name}");
+                return "The controller driver couldn't be downloaded. Check this PC's internet connection, then try again.";
+            }
+        }
+
+        private static string? DriverWhy(int exit, Action<string> log)
+        {
+            log(exit == 0 ? "the controller driver is installed" : $"the controller driver: ended with {exit}");
+            return exit switch
+            {
+                0 => null, ElevatedScripts.DriverNotGenuine => "What was downloaded isn't the controller driver Scarlett Host expects, so it wasn't installed.",
+                _ => "The controller driver's installer failed. Restart this PC, then try again.",
+            };
+        }
+
+        /// <summary>For the downloads, which have limits of their own.</summary>
+        private static HttpClient Web()
+        {
+            var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("ScarlettHost/1.0");
+            return http;
+        }
+
+        private static void Delete(string file)
+        {
+            try { File.Delete(file); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
 
         /// <summary>Sunshine was given a first login: waits until it answers, and swaps that for the lasting one.</summary>

@@ -37,6 +37,6 @@ Each is a program of its own, with its own licence. None of their code is here.
 |---|---|---|
 | [Sunshine](https://github.com/SunshineStream/Sunshine) | GPL-3.0 | downloaded from its own release on GitHub and installed when you choose **Set up** |
 | [Moonlight](https://github.com/moonlight-stream/moonlight-qt) | GPL-3.0 | on the handheld: Scarlett downloads it from its own release |
-| [ViGEmBus](https://github.com/nefarius/ViGEmBus) | BSD-3-Clause | you download and install it; Scarlett Host only opens its page |
+| [ViGEmBus](https://github.com/nefarius/ViGEmBus) | BSD-3-Clause | downloaded from its own release on GitHub and installed with Sunshine when you choose **Set up**, or when you choose **Install** beside Controller, unless it is here already |
 
 The pairing follows CPace (the draft of the IRTF's Crypto Forum Research Group) and RFC 9380, written for Scarlett.
