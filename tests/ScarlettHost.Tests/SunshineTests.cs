@@ -234,7 +234,7 @@ namespace ScarlettHost.Tests
                 Assert.True(here > 0 && here < copy && copy < hash && hash < signature && signature < unpack && unpack < run);
                 Assert.Equal(1, script.Split("O''Neil").Length - 1);
                 Assert.Equal(2, script.Count(c => c == '"'));
-                Assert.EndsWith("exit ($code + 100 * $drv)\"", script);
+                Assert.EndsWith("exit ($code + 100 * $drv + 1000 * $dsp)\"", script);
                 Assert.True(script.Length < 8000, $"{script.Length}"); // well under what Windows takes
             }
             Assert.DoesNotContain("Sunshine", alone);

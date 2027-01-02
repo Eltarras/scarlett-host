@@ -217,6 +217,8 @@ namespace ScarlettHost.Tests
 
         // ── Over the network ────────────────────────────────────────────
 
+        private static readonly string TokenA = Convert.ToBase64String(new byte[32]), TokenB = Convert.ToBase64String(Enumerable.Repeat((byte)7, 32).ToArray());
+
         private sealed class Games(Func<bool> starts, Action started) : IHostPc
         {
             public HostAnnouncement Who() => new();
@@ -235,8 +237,8 @@ namespace ScarlettHost.Tests
         public async Task OldAndNewHandheldsAreAnsweredAsTheyExpect()
         {
             var state = State();
-            state.Pair(Ally.Id, "Ally", "token-a", DateTimeOffset.UnixEpoch);
-            state.Pair(Go.Id, "Go", "token-b", DateTimeOffset.UnixEpoch);
+            state.Pair(Ally.Id, "Ally", TokenA, DateTimeOffset.UnixEpoch);
+            state.Pair(Go.Id, "Go", TokenB, DateTimeOffset.UnixEpoch);
             var display = Display(state);
             bool starts = true, there = false;
             int games = 0;
@@ -251,7 +253,7 @@ namespace ScarlettHost.Tests
                 var answer = await api.HandleAsync(new HttpRequestData("POST", path, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["Host"] = "192.168.1.2:47631", ["Content-Type"] = "application/json", [HostProtocol.ClientHeader] = who.Id, [HostProtocol.TimeHeader] = now.ToString(), [HostProtocol.NonceHeader] = nonce,
-                    [HostProtocol.SignatureHeader] = HostProtocol.SignRequest(who == Ally ? "token-a" : "token-b", "POST", path, now, nonce, bytes),
+                    [HostProtocol.SignatureHeader] = HostProtocol.SignRequest(who == Ally ? TokenA : TokenB, "POST", path, now, nonce, bytes),
                 }, bytes, IPAddress.Parse("192.168.1.40")));
                 return (answer.Status, Encoding.UTF8.GetString(answer.Body));
             }

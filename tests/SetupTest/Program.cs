@@ -194,7 +194,7 @@ namespace SetupTest
             var msi = Path.Combine(Work, "sunshine.msi");
             using (var http = new HttpClient()) File.WriteAllBytes(msi, await http.GetByteArrayAsync(SunshineRelease.InstallerUrl(Arm)));
             int exit = Script(ElevatedScripts.InstallSunshine(msi, SunshineRelease.Sha256(Arm), SunshineRelease.User, SunshineRelease.NewPassword(), changed));
-            Check("Sunshine is set up all the same", ElevatedScripts.Read(exit) == (0, ElevatedScripts.DriverNotGenuine) && File.Exists(program) && !File.Exists(Driver)
+            Check("Sunshine is set up all the same", ElevatedScripts.Read(exit) == (0, ElevatedScripts.DriverNotGenuine, 0) && File.Exists(program) && !File.Exists(Driver)
                 && Run("sc.exe", $"query {SunshineRelease.ServiceName}").Text.Contains("RUNNING"), $"exit {exit}");
             Uninstall("Sunshine", program);
         }

@@ -201,8 +201,8 @@ namespace ScarlettHost
             session.Display.StillThere();
         }
 
-        /// <summary>The handheld's stream is over, or its game didn't start.</summary>
-        public Task OverAsync(string clientId) => EndIfAsync(s => s.For.Id == clientId, "the stream is over");
+        /// <summary>The handheld's stream is over, or its game didn't start. One that is being made right now is waited for, and goes too.</summary>
+        public Task OverAsync(string clientId) => EndIfAsync(s => s.For.Id == clientId, "the stream is over", wait: true);
 
         /// <summary>Somebody at this PC wants their screens back, or this program ends.</summary>
         public Task BringBackAsync(string why) => EndIfAsync(_ => true, why);
@@ -231,9 +231,9 @@ namespace ScarlettHost
             finally { _one.Release(); }
         }
 
-        private async Task EndIfAsync(Func<Session, bool> which, string why)
+        private async Task EndIfAsync(Func<Session, bool> which, string why, bool wait = false)
         {
-            if (_session is not { } seen || !which(seen)) return;
+            if (!wait && (_session is not { } seen || !which(seen))) return;
             await _one.WaitAsync();
             try
             {
