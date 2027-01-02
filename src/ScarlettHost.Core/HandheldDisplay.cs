@@ -7,18 +7,6 @@ using System.Threading.Tasks;
 
 namespace ScarlettHost
 {
-    /// <summary>The size and rate of a handheld's screen.</summary>
-    public readonly record struct DisplayMode(int Width, int Height, int Rate)
-    {
-        public const int MinWidth = 640, MaxWidth = 7680, MinHeight = 480, MaxHeight = 4320, MinRate = 24, MaxRate = 240;
-
-        /// <summary>One a handheld can have. The helper checks the same once more: these numbers come from the network.</summary>
-        public bool Sensible => Width is >= MinWidth and <= MaxWidth && Height is >= MinHeight and <= MaxHeight && Rate is >= MinRate and <= MaxRate
-            && Width % 2 == 0 && Height % 2 == 0;
-
-        public override string ToString() => $"{Width} x {Height}, {Rate} Hz";
-    }
-
     /// <summary>A monitor that is on: which one, where it is on the desktop, and its mode.</summary>
     public sealed record MonitorPlace(string Id, int X, int Y, int Width, int Height, int Rate, bool Main);
 
@@ -47,6 +35,8 @@ namespace ScarlettHost
         NotInstalled,
         /// <summary>Another program has the driver, which can serve only one: it isn't touched.</summary>
         Taken,
+        /// <summary>Sunshine streams a display that somebody chose in its settings, which stays so.</summary>
+        AnotherChosen,
         Ready,
     }
 
@@ -66,7 +56,7 @@ namespace ScarlettHost
     /// <summary>What the handheld's display needs from Windows.</summary>
     public interface IDisplayPc
     {
-        DisplaySetUp SetUp { get; }
+        Task<DisplaySetUp> SetUpAsync();
 
         /// <summary>The PC's own monitors that are on, never the handheld's display.</summary>
         IReadOnlyList<MonitorPlace> Monitors();
@@ -96,7 +86,7 @@ namespace ScarlettHost
             public long HeardAt;
         }
 
-        private static readonly TimeSpan GoneLimit = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan GoneLimit = TimeSpan.FromSeconds(5), NoteLimit = TimeSpan.FromHours(12);
         private readonly IDisplayPc _pc;
         private readonly HostState _state;
         private readonly Action<string> _log;
@@ -121,6 +111,9 @@ namespace ScarlettHost
         /// <summary>Whose display is there; null when none is.</summary>
         public Holder? For => _session?.For;
 
+        /// <summary>The last time one was wanted it couldn't be made, which the window says.</summary>
+        public bool LastFailed { get; private set; }
+
         public bool HeldByAnother(string clientId) => _session is { } s && s.For.Id != clientId;
 
         /// <summary>Has a display ready for this handheld, or says which one is streamed instead (<see cref="StreamedDisplay"/>). It never throws.</summary>
@@ -139,21 +132,24 @@ namespace ScarlettHost
                     }
                     await EndAsync(there, "another one is needed");
                 }
-                var setUp = _pc.SetUp;
+                var setUp = await _pc.SetUpAsync();
                 if (setUp != DisplaySetUp.Ready)
                 {
-                    _log($"no display for {client.Name}: {(setUp == DisplaySetUp.Taken ? "another program uses the display driver" : "it isn't installed")}; the normal screen is streamed");
-                    return setUp == DisplaySetUp.Taken ? StreamedDisplay.Failed : StreamedDisplay.Missing;
+                    _log($"no display for {client.Name}: {setUp switch { DisplaySetUp.Taken => "another program uses the display driver", DisplaySetUp.AnotherChosen => "Sunshine is set to another display", _ => "it isn't installed" }}; the normal screen is streamed");
+                    return setUp == DisplaySetUp.NotInstalled ? StreamedDisplay.Missing : StreamedDisplay.Failed;
                 }
                 if (!mode.Sensible)
                 {
                     _log($"no display for {client.Name}: its screen can't be {mode}; the normal screen is streamed");
                     return StreamedDisplay.Failed;
                 }
-                return await MakeAsync(client, mode) ? StreamedDisplay.Own : StreamedDisplay.Failed;
+                LastFailed = !await MakeAsync(client, mode);
+                if (LastFailed) Changed?.Invoke();
+                return LastFailed ? StreamedDisplay.Failed : StreamedDisplay.Own;
             }
             catch (Exception ex)
             {
+                LastFailed = true;
                 _log($"no display for {client.Name}: {ex.GetType().Name}; the normal screen is streamed");
                 return StreamedDisplay.Failed;
             }
@@ -221,6 +217,12 @@ namespace ScarlettHost
             try
             {
                 if (_session != null || _state.Config.MonitorsBefore == null) return;
+                // From long ago: how they stand now is how somebody wants them.
+                if (DateTimeOffset.UtcNow - _state.Config.MonitorsNotedAt > NoteLimit)
+                {
+                    Note(null);
+                    return;
+                }
                 _log("Scarlett Host ended while a handheld had a display");
                 await Task.Delay(_settle);
                 PutBack();
@@ -271,6 +273,7 @@ namespace ScarlettHost
         private void Note(List<MonitorPlace>? monitors)
         {
             _state.Config.MonitorsBefore = monitors;
+            _state.Config.MonitorsNotedAt = monitors == null ? default : DateTimeOffset.UtcNow;
             _state.Save();
         }
     }

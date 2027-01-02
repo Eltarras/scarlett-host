@@ -48,6 +48,7 @@ namespace ScarlettHost
         /// run ended without putting them back.
         /// </summary>
         public List<MonitorPlace>? MonitorsBefore { get; set; }
+        public DateTimeOffset MonitorsNotedAt { get; set; }
     }
 
     /// <summary>

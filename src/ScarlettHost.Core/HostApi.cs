@@ -36,7 +36,7 @@ namespace ScarlettHost
     /// <summary>
     /// The host's HTTP API (<see cref="HostProtocol"/>), under /v1/: GET info (anyone, who it is), POST pair/start and
     /// pair/finish (anyone, guarded by the PIN), and for paired handhelds, signed: GET info (everything) and games, POST
-    /// launch, engine/pair and unpair. Answers only the local network, and never a web page.
+    /// launch, stream, engine/pair and unpair. Answers only the local network, and never a web page.
     /// </summary>
     public sealed class HostApi
     {
@@ -46,12 +46,14 @@ namespace ScarlettHost
         private readonly PairingManager _pairing;
         private readonly RequestGuard _guard;
         private readonly Action<string> _log;
+        private readonly HandheldDisplay? _display;
         /// <summary>One game is started, and one Moonlight paired, at a time: a second request meanwhile is refused.</summary>
         private readonly SemaphoreSlim _launching = new(1, 1), _enginePairing = new(1, 1);
 
-        public HostApi(IHostPc pc, HostState state, PairingManager pairing, RequestGuard guard, Action<string>? log = null)
+        public HostApi(IHostPc pc, HostState state, PairingManager pairing, RequestGuard guard, Action<string>? log = null, HandheldDisplay? display = null)
         {
             _pc = pc;
+            _display = display;
             _state = state;
             _pairing = pairing;
             _guard = guard;
@@ -126,7 +128,7 @@ namespace ScarlettHost
                         _ => HttpResponseData.Empty(404),
                     };
                 }
-                case ("GET", "/v1/info" or "/v1/games") or ("POST", "/v1/launch" or "/v1/engine/pair" or "/v1/unpair"):
+                case ("GET", "/v1/info" or "/v1/games") or ("POST", "/v1/launch" or "/v1/stream" or "/v1/engine/pair" or "/v1/unpair"):
                 {
                     var (result, client, token) = _guard.Check(request);
                     if (result == Signed.No) return HttpResponseData.Empty(401);
@@ -149,7 +151,7 @@ namespace ScarlettHost
                 case "/v1/games": return Ok(_pc.Games());
                 case "/v1/launch":
                 {
-                    if (Read<LaunchRequest>(request) is not { Key: { Length: > 0 and <= 200 } key }) return HttpResponseData.Empty(400);
+                    if (Read<LaunchRequest>(request) is not { Key: { Length: > 0 and <= 200 } key } launch) return HttpResponseData.Empty(400);
                     // The PC's own list decides, and what is started is made from that list, not from what was sent.
                     if (_pc.Games().FirstOrDefault(g => string.Equals(g.Key, key, StringComparison.OrdinalIgnoreCase)) is not { } game)
                     {
@@ -159,11 +161,28 @@ namespace ScarlettHost
                     if (!_launching.Wait(0)) return HttpResponseData.Empty(429);
                     try
                     {
+                        // Its game would start on the display of the one that streams.
+                        if (_display?.HeldByAnother(client.Id) == true)
+                        {
+                            _log($"{client.Name} asked for {game.Key} while {_display.For?.Name} streams: refused");
+                            return HttpResponseData.Empty(409);
+                        }
+                        // Before the game, which opens on whatever is the main display then. An older Scarlett doesn't say how big its screen is.
+                        string? display = null;
+                        if (_display != null && launch is not { Width: 0, Height: 0 }) display = await _display.BeginAsync(client, new DisplayMode(launch.Width, launch.Height, launch.Rate));
+                        else if (_display != null) await _display.OverAsync(client.Id);
                         bool started = await _pc.LaunchAsync(game.Key);
                         _log($"{client.Name} asked for {game.Key}: {(started ? "started" : "couldn't be started")}");
-                        return HttpResponseData.Empty(started ? 204 : 503);
+                        if (!started && _display != null) await _display.OverAsync(client.Id);
+                        return !started ? HttpResponseData.Empty(503) : display == null ? HttpResponseData.Empty(204) : Ok(new LaunchAnswer { Display = display });
                     }
                     finally { _launching.Release(); }
+                }
+                case "/v1/stream":
+                {
+                    if (Read<StreamWord>(request) is not { } word) return HttpResponseData.Empty(400);
+                    if (word.Over && _display != null) await _display.OverAsync(client.Id);
+                    return HttpResponseData.Empty(word.Over || _display?.Heard(client.Id) == true ? 204 : 410);
                 }
                 case "/v1/engine/pair":
                 {
@@ -184,6 +203,7 @@ namespace ScarlettHost
                 case "/v1/unpair":
                     _state.Forget(client.Id);
                     _log($"{client.Name} forgot this PC");
+                    if (_display != null) await _display.OverAsync(client.Id);
                     return HttpResponseData.Empty(204);
                 default: return HttpResponseData.Empty(404);
             }

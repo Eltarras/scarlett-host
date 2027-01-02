@@ -25,6 +25,9 @@ namespace ScarlettHost
         /// <summary>Its settings file is in the folder this value names, one for the whole PC. That is why only one program can use the driver.</summary>
         public const string SettingsKey = @"SOFTWARE\MikeTheTech\VirtualDisplayDriver", SettingsValue = "VDDPATH", SettingsFile = "vdd_settings.xml";
 
+        /// <summary>The device the helper makes, which is only there while it runs; and what a program that installs the driver for good calls its own.</summary>
+        public const string Device = @"SWD\ScarlettHost\Display", OthersDevice = @"Root\MttVDD";
+
         /// <summary>The driver's own file once a display was made with it, in Windows' system folder; and a part of its monitor's name in Windows.</summary>
         public const string DriverFile = @"drivers\UMDF\MttVDD.dll", MonitorMark = "#MTT1337#";
 
