@@ -87,8 +87,8 @@ namespace ScarlettHost.Tests
         [Fact]
         public void TheLogSaysHowThePcStandsInOneLine()
         {
-            Assert.Equal("Sunshine isn't installed; firewall keeps handhelds out; private network; no controller driver; 0 paired", New.ForTheLog());
-            Assert.Equal("Sunshine answers; firewall lets handhelds in; public network; controller driver; 2 paired", (Done with { PublicNetwork = true, Handhelds = 2 }).ForTheLog());
+            Assert.Equal("Sunshine isn't installed; firewall keeps handhelds out; private network; no controller driver; no display part; 0 paired", New.ForTheLog());
+            Assert.Equal("Sunshine answers; firewall lets handhelds in; public network; controller driver; no display part; 2 paired", (Done with { PublicNetwork = true, Handhelds = 2 }).ForTheLog());
         }
 
         [Fact]

@@ -250,7 +250,10 @@ namespace ScarlettHost.Tests
         [InlineData(294, ElevatedScripts.ServiceExit, ElevatedScripts.DriverFailed)]
         [InlineData(1, 1, 0)] // PowerShell's own, when the script fails
         [InlineData(-1073741510, -1073741510, 0)]
-        public void OneExitCodeSaysHowBothWent(int exit, int sunshine, int driver) => Assert.Equal((sunshine, driver), ElevatedScripts.Read(exit));
+        public void OneExitCodeSaysHowBothWent(int exit, int sunshine, int driver) => Assert.Equal((sunshine, driver, 0), ElevatedScripts.Read(exit));
+
+        [Fact]
+        public void AndHowTheDisplayWent() => Assert.Equal((ElevatedScripts.ServiceExit, ElevatedScripts.DriverFailed, ElevatedScripts.DisplayTaken), ElevatedScripts.Read(3294));
 
         [Theory]
         [InlineData("""{"vigembus":{"installed":true,"version":"1.21.442.0","version_compatible":true}}""", "Sunshine sees the controller driver 1.21.442.0")]
@@ -278,7 +281,7 @@ namespace ScarlettHost.Tests
             var script = ElevatedScripts.AllowOnNetwork(47631, @"C:\Tools\ScarlettHost.exe");
             Assert.Contains("protocol=TCP localport=47631 profile=private remoteip=localsubnet", script);
             Assert.Contains("protocol=UDP localport=47630 profile=private remoteip=localsubnet", script);
-            Assert.DoesNotContain("add rule", ElevatedScripts.RemoveFromFirewall(@"C:\Tools\ScarlettHost.exe"));
+            Assert.DoesNotContain("add rule", ElevatedScripts.Remove(@"C:\Tools\ScarlettHost.exe"));
         }
 
         [Fact]

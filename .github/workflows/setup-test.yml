@@ -1,5 +1,5 @@
-# The whole way on a clean Windows, x64 and ARM (tests/SetupTest): the real program sets up the real Sunshine and controller driver, lets handhelds through the
-# firewall, pairs, starts a game, and takes everything away again. No picture: these machines have no graphics card.
+# The whole way on a clean Windows, x64 and ARM (tests/SetupTest): the real program sets up the real Sunshine and both drivers, lets handhelds through the
+# firewall, pairs, starts a game on a display of the handheld's own, and takes everything away again. No picture: these machines have no graphics card.
 name: Setup test
 
 on:
@@ -29,7 +29,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 9.0.x
-      - run: dotnet publish src/ScarlettHost/ScarlettHost.csproj --configuration Release --runtime ${{ matrix.runtime }} --output publish
+      - run: dotnet publish src/ScarlettHost.Display/ScarlettHost.Display.csproj --configuration Release --runtime ${{ matrix.runtime }} --output display
+      - run: dotnet publish src/ScarlettHost/ScarlettHost.csproj --configuration Release --runtime ${{ matrix.runtime }} --output publish -p:DisplayHelper=$PWD\display\ScarlettHostDisplay.exe
       # x64 on ARM too, where Windows runs it as well: the client that plugs a controller into the driver has no ARM version.
       - run: dotnet publish tests/SetupTest/SetupTest.csproj --configuration Release --runtime win-x64 --self-contained --output setup-test
       # The machine has it off or on as GitHub likes; a player's PC has it on.
