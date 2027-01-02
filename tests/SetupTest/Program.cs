@@ -133,6 +133,7 @@ namespace SetupTest
                 if (paired && tries == 1) first++;
             }
             Console.WriteLine($"     ({first} of {rounds} the first time; {_left} Moonlights hung while they exited, and were ended)");
+            await StreamsAsync(ui, handheld, moonlight!);
 
             Console.WriteLine("\nStart with Windows, and a restart of the program");
             Check("turned on", ui.Press("Start with Windows: Turn on") && ui.Until(() => RunValue() != null, 15), RunValue() ?? "");

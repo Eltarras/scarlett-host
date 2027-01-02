@@ -113,6 +113,56 @@ namespace SetupTest
             Registry.SetValue(@"HKEY_LOCAL_MACHINE\" + DisplayDriver.SettingsKey, DisplayDriver.SettingsValue, Place);
         }
 
+        /// <summary>
+        /// A real stream, from the real Sunshine to the real Moonlight on the same machine: which screen Sunshine takes its
+        /// picture from, by its own log. Encoded and decoded by the processor here, so nothing is said about how it runs.
+        /// </summary>
+        private static async Task StreamsAsync(HostUi ui, Handheld handheld, string moonlight)
+        {
+            Console.WriteLine("\nReal streams");
+            var log = Path.Combine(Sunshine, "config", "sunshine.log");
+            int from = 0;
+            void Mark() => from = ReadShared(log).Length;
+            string Since() => ReadShared(log) is var all && all.Length >= from ? all[from..] : all;
+            bool Takes(int w, int h, int seconds = 45) => ui.Until(() => Since().Contains($"Desktop resolution [{w}x{h}]"), seconds);
+            string Took() => string.Join("; ", Since().Split('\n').Where(l => l.Contains("Desktop resolution") || l.Contains("CLIENT") || l.Contains("Error") || l.Contains("Fatal")).Select(l => l.Trim()).Distinct().TakeLast(12));
+            async Task<Process> Stream()
+            {
+                var answer = await handheld.AskAsync(HttpMethod.Post, "/v1/launch", new LaunchRequest { Key = "steam:1145360", Width = 1920, Height = 1200, Rate = 60 });
+                Console.WriteLine($"     {answer.Text}");
+                Mark();
+                return Start(moonlight, "stream", "127.0.0.1", HostProtocol.StreamedApp, "--resolution", "1920x1200", "--fps", "60", "--display-mode", "borderless", "--quit-after");
+            }
+            void Over(Process stream)
+            {
+                End(stream);
+                foreach (var left in Directory.EnumerateFiles(Path.GetDirectoryName(moonlight)!, "Moonlight-*.log").OrderBy(File.GetLastWriteTimeUtc).TakeLast(1)) Show(left, 12);
+            }
+
+            var screen = Screens().First(s => s.Main);
+            using (var stream = await Stream())
+            {
+                Check("Sunshine streams the handheld's display", Takes(1920, 1200), Took());
+                Check("and somebody is connected to it", ui.Until(() => Since().Contains("CLIENT CONNECTED"), 20));
+                Thread.Sleep(5000);
+                Check("it goes on", !stream.HasExited && Ours() != null);
+                Mark();
+                Check("Bring my screens back, while it streams", ui.Press("Display: Bring my screens back") && ui.Until(() => Ours() == null, 15));
+                Check("the stream goes on, with the normal screen", Takes(screen.Width, screen.Height) && !stream.HasExited, Took());
+                Over(stream);
+            }
+            Check("everything stands as before", ui.Until(() => Said(Screens()) == Said([screen]), 15), Said(Screens()));
+            ui.Until(() => Since().Contains("CLIENT DISCONNECTED"), 20);
+            ui.Press("Display: Turn off");
+            ui.Until("Off: handhelds stream your normal screen.", 20);
+            using (var stream = await Stream())
+            {
+                Check("without a display of its own, Sunshine streams the normal screen", Takes(screen.Width, screen.Height) && ui.Until(() => Since().Contains("CLIENT CONNECTED"), 20), Took());
+                Over(stream);
+            }
+            ui.Press("Display: Turn on");
+        }
+
         /// <summary>The helper started with these ends at once, without a display.</summary>
         private static bool TaskRefuses(params string[] args)
         {
